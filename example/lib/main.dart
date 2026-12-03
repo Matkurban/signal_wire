@@ -10,7 +10,8 @@ import 'services/workspace_log_service.dart';
 /// Entry point for the WireDesk example application.
 ///
 /// 初始化全局常驻日志服务 [WorkspaceLogService]（接入 [WireLogger.handler]）
-/// 与全局认证服务 [AuthService]（通过 `Wire.putAsync` 异步初始化），随后启动应用。
+/// 与全局认证服务 [AuthService]（通过 `Wire.putAsync` 自动执行 `onInit` ->
+/// `onInitAsync` 完成会话恢复），随后启动应用。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -28,10 +29,9 @@ Future<void> main() async {
     },
   );
 
-  // 异步初始化全局常驻认证服务。
-  // Asynchronously initialize globally permanent AuthService.
+  // 异步初始化全局常驻认证服务（自动触发 onInit -> await onInitAsync）。
+  // Asynchronously initialize AuthService (runs onInit -> await onInitAsync).
   await Wire.putAsync<AuthService>(() async => AuthService());
-  await Wire.find<AuthService>().restoreSession();
 
   runApp(const SignalWireExampleApp());
 }

@@ -4,10 +4,10 @@ import 'package:signal_wire/signal_wire.dart';
 import '../controllers/project_scope_controller.dart';
 import 'project_room_panel.dart';
 
-/// 模式 C（[WireScope]）演示页：动态切换多房间 `tag` 与 `Wire.put(force: true)` 强替换演示。
+/// 模式 C（[WireScope]）演示页：动态切换多房间 `tag` 与 `Wire.put(force: true)` 原生自动刷新演示。
 ///
 /// Mode C ([WireScope]) demo page showcasing dynamic room `tag` switching and
-/// safe `Wire.put(..., force: true)` controller replacement.
+/// native automatic UI refresh on `Wire.put(..., force: true)` replacement.
 class ProjectScopePage extends StatefulWidget {
   /// 创建模式 C 协作房间演示页。
   ///
@@ -20,10 +20,10 @@ class ProjectScopePage extends StatefulWidget {
   State<ProjectScopePage> createState() => _ProjectScopePageState();
 }
 
-/// [ProjectScopePage] 对应的状态类，使用局部信号动态切换 `WireScope` 的 `tag` 与重建版本。
+/// [ProjectScopePage] 对应的状态类，展示无需手动维护版本号信号即可自动响应 `force: true` 强替换。
 ///
-/// State for [ProjectScopePage] switching the active [WireScope] `tag` and
-/// demonstrating UI-safe `Wire.put(..., force: true)` replacement.
+/// State for [ProjectScopePage] demonstrating native [WireScope] refresh on
+/// `Wire.put(..., force: true)` without any manual revision signal.
 class _ProjectScopePageState extends State<ProjectScopePage>
     with
         // ignore: deprecated_member_use
@@ -35,23 +35,23 @@ class _ProjectScopePageState extends State<ProjectScopePage>
     'project_alpha',
   );
 
-  /// 强制替换次数信号，用于在 `force: true` 替换后通知子树重新绑定最新控制器。
+  /// 仅用于生成重置后的展示房间编号，不参与 UI 刷新驱动。
   ///
-  /// Revision signal incremented after `Wire.put(..., force: true)` swaps.
-  late final FlutterSignal<int> swapVersion = createSignal<int>(0);
+  /// Display counter used only to label recreated rooms; not a reactive signal.
+  int _resetSequence = 0;
 
   /// 使用 `Wire.put(..., force: true)` 强制销毁并重建当前房间的控制器。
   ///
-  /// Replaces the current room's controller via `Wire.put(..., force: true)`
-  /// without causing UI exceptions.
+  /// Replaces the current room's controller via `Wire.put(..., force: true)`;
+  /// [WireScope] listens to container swaps and refreshes automatically.
   void forceResetCurrentRoom() {
     final String room = activeRoom.value;
+    final int nextSeq = ++_resetSequence;
     Wire.put<ProjectScopeController>(
-      ProjectScopeController(roomName: '$room#reset${swapVersion.value + 1}'),
+      ProjectScopeController(roomName: '$room#reset$nextSeq'),
       tag: room,
       force: true,
     );
-    swapVersion.value++;
   }
 
   @override
@@ -95,8 +95,6 @@ class _ProjectScopePageState extends State<ProjectScopePage>
               child: SignalBuilder(
                 builder: (BuildContext context) {
                   final String room = activeRoom.value;
-                  // 订阅 swapVersion 确保 force: true 强替换后 builder 拿到最新控制器。
-                  final int version = swapVersion.value;
                   return WireScope<ProjectScopeController>(
                     tag: room,
                     create: () => ProjectScopeController(roomName: room),
@@ -106,7 +104,7 @@ class _ProjectScopePageState extends State<ProjectScopePage>
                           ProjectScopeController controller,
                         ) {
                           return ProjectRoomPanel(
-                            key: ValueKey<String>('$room-$version'),
+                            key: ValueKey<String>(controller.roomName),
                             controller: controller,
                           );
                         },

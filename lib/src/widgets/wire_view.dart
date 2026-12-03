@@ -2,6 +2,8 @@ import 'package:flutter/widgets.dart';
 
 import '../core/wire_controller.dart';
 import '../di/wire.dart';
+import '../di/wire_not_found_exception.dart';
+import 'wire_container_scope.dart';
 import 'wire_view_element.dart';
 
 /// 模式 A：极简视图基类，直接继承 [Widget] 并由自定义 [ComponentElement] 托管控制器生命周期。
@@ -10,22 +12,12 @@ import 'wire_view_element.dart';
 /// a custom [ComponentElement] managing controller lifecycle.
 ///
 /// 泛型 [T] 严格约束为 [WireController]，在编译期防止误将全局常驻服务
-/// `WireService` 绑定到页面生命周期中。
+/// `WireService` 绑定到页面生命周期中。自动支持 `WireContainerScope` 局部容器隔离、
+/// 路由转场重叠期引用计数防误删、[isolated] 多实例隔离以及 `force: true` 强替换自动刷新。
 ///
-/// Type parameter [T] is strictly constrained to [WireController] so that
-/// global `WireService` instances cannot be accidentally bound to a page
-/// lifecycle at compile time.
-///
-/// 遵循“谁创建、谁销毁”原则 / Ownership rule ("whoever creates, disposes"):
-/// - **重写了 [wire]**：在挂载（`mount`）时自动调用 `Wire.put` 注册控制器，
-///   在卸载（`unmount`）时自动调用 `Wire.delete` 回收。
-/// - **未重写 [wire]**（返回 `null`）：在挂载时通过 `Wire.find` 获取外部已注入实例，
-///   卸载时不会销毁该实例。
-///
-/// - **Overriding [wire]**: automatically calls `Wire.put` on `mount` and
-///   `Wire.delete` on `unmount`.
-/// - **Not overriding [wire]** (returns `null`): resolves an externally
-///   registered instance via `Wire.find` and does not dispose it on `unmount`.
+/// Type parameter [T] is strictly constrained to [WireController]. Supports
+/// `WireContainerScope`, reference-counted route transitions, [isolated]
+/// per-instance isolation, and automatic rebuild on `force: true` replacement.
 abstract class WireView<T extends WireController> extends Widget {
   /// 创建一个极简视图组件。
   ///
@@ -40,13 +32,25 @@ abstract class WireView<T extends WireController> extends Widget {
   /// controller type [T].
   String? get tag => null;
 
+  /// 是否启用独立隔离实例模式（默认 `false`）。
+  ///
+  /// Whether to allocate a unique isolated controller instance per mounted
+  /// element (defaults to `false`).
+  ///
+  /// 启用后，连续压入多个同类型详情页时各页面持有完全独立的控制器实例，互不串台，
+  /// 且各自随自身卸载自动销毁。
+  ///
+  /// When `true`, pushing multiple pages of the same [WireView] type gives
+  /// each page its own isolated controller instance disposed on its own unmount.
+  bool get isolated => false;
+
   /// 可选的控制器创建方法。
   ///
   /// Optional factory method to create and bind a controller to this view's
   /// lifecycle.
   ///
   /// - 返回非空实例：由当前 [WireView] 负责注册并在卸载时自动回收。
-  /// - 返回 `null`（默认）：从 `Wire` 容器中查找外部已注册的实例，卸载时不销毁。
+  /// - 返回 `null`（默认）：从容器查找外部已注册的实例，卸载时不销毁。
   ///
   /// - Returning a non-null instance makes this [WireView] own its
   ///   registration and automatic disposal on unmount.
@@ -58,14 +62,56 @@ abstract class WireView<T extends WireController> extends Widget {
   ///
   /// Returns the controller instance bound to this view.
   ///
-  /// 由于 [WireViewElement] 在首次 [build] 前即完成控制器注册，因此在 [build]
-  /// 方法及其回调中访问 [controller] 始终安全可用，且在外部通过
-  /// `Wire.put(..., force: true)` 强制替换后也能自动指向最新实例。
+  /// 在 [build] 执行期间访问时，无论使用默认容器、`WireContainerScope` 还是
+  /// `isolated: true`，均能精准命中当前元素绑定的控制器实例。
+  /// 当 `isolated: true` 且在 [build] 之外直接访问此 getter 时，将抛出 [StateError]
+  /// 引导在 [build] 顶部捕获 `final ctrl = controller;` 或使用 [controllerOf]。
   ///
-  /// Safe to access inside [build] and its event callbacks because
-  /// [WireViewElement] binds the controller before the first [build]. Always
-  /// resolves to the active instance even after a forced replacement.
-  T get controller => Wire.find<T>(tag: tag);
+  /// Inside [build], always resolves the exact bound controller across default
+  /// containers, `WireContainerScope`, and `isolated: true`. Outside [build],
+  /// throws [StateError] when `isolated` is `true` (capture `final ctrl = controller;`
+  /// in [build] or call [controllerOf] instead).
+  T get controller {
+    final WireViewElement<T>? activeElement = WireViewElement.activeElementFor(
+      this,
+    );
+    if (activeElement != null) {
+      return activeElement.activeController;
+    }
+    if (isolated) {
+      throw StateError(
+        'Cannot access `controller` outside build() when `isolated` is true on '
+        '$runtimeType. Capture `final ctrl = controller;` at the top of build() '
+        'or call `controllerOf(context)` instead.',
+      );
+    }
+    final WireViewElement<T>? scopedElement = WireViewElement.scopedElementFor(
+      this,
+    );
+    if (scopedElement != null) {
+      return scopedElement.activeController;
+    }
+    return Wire.find<T>(tag: tag);
+  }
+
+  /// 通过 [BuildContext] 以 O(1) 精准获取当前 [WireView] 绑定的控制器实例，
+  /// 适合在子 `SignalBuilder` 或任意事件回调中使用（全面支持 `isolated: true`）。
+  ///
+  /// Resolves the bound controller for this view in O(1) using [context], safe
+  /// inside descendant `SignalBuilder`s and callbacks including `isolated: true`.
+  ///
+  /// - [context]：当前或其子树中的 [BuildContext]。 / Build context of this
+  ///   view or any descendant widget.
+  T controllerOf(BuildContext context) {
+    final T? found = WireViewElement.controllerOfContext<T>(context);
+    if (found != null) {
+      return found;
+    }
+    if (isolated) {
+      throw WireNotFoundException(type: T, tag: tag);
+    }
+    return WireContainerScope.of(context).find<T>(tag: tag);
+  }
 
   /// 构建当前视图的用户界面。
   ///

@@ -1,6 +1,6 @@
 name: signal_wire
 description: "Lightweight pure-Dart Flutter DI and lifecycle manager built on signals_flutter with automatic signal/effect disposal and zero routing lock-in."
-version: 1.0.0
+version: 1.1.0
 homepage: https://github.com/Matkurban/signal_wire
 repository: https://github.com/Matkurban/signal_wire
 issue_tracker: https://github.com/Matkurban/signal_wire/issues

@@ -1,15 +1,17 @@
 import 'package:signal_wire/signal_wire.dart';
 
-/// 全局常驻认证服务示例，继承自 [WireService]。
+/// 全局常驻认证服务示例，继承自 [WireService] 并按需混入 [WireAsyncInitMixin]。
 ///
-/// Example globally persistent authentication service extending [WireService].
+/// Example globally persistent authentication service extending [WireService]
+/// with opt-in [WireAsyncInitMixin].
 ///
-/// 注册到 `Wire` 容器后默认开启 `permanent: true` 保护，
-/// 不会因任意业务页面销毁而被回收。
+/// 注册到 `Wire` 容器后默认开启 `permanent: true` 保护，不会因任意业务页面销毁而被回收；
+/// 通过 `Wire.putAsync` 注册时，容器会在 `onInit()` 之后自动等待 [onInitAsync] 完成会话恢复。
 ///
-/// Automatically protected with `permanent: true` when registered in `Wire`,
-/// surviving all page navigations and disposals.
-class AuthService extends WireService {
+/// Automatically protected with `permanent: true` when registered in `Wire`.
+/// When registered via `Wire.putAsync`, [onInitAsync] is automatically awaited
+/// right after `onInit()` to restore the session before publishing.
+class AuthService extends WireService with WireAsyncInitMixin {
   /// 当前登录用户名信号，`null` 表示游客状态。
   ///
   /// Reactive signal holding the signed-in username, or `null` when signed out.
@@ -31,6 +33,12 @@ class AuthService extends WireService {
       () => username.value != null,
       options: const ComputedOptions<bool>(name: 'auth_is_signed_in'),
     );
+  }
+
+  @override
+  Future<void> onInitAsync() async {
+    await super.onInitAsync();
+    await restoreSession();
   }
 
   /// 模拟异步恢复本地会话登录态。

@@ -17,7 +17,7 @@ Add `signal_wire` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  signal_wire: ^1.0.0
+  signal_wire: ^1.1.0
 ```
 
 Import a single entry point (automatically re-exports `signals_flutter`):
@@ -36,7 +36,7 @@ Supported lifecycle-managed factories (all accept standard `signals_flutter` `op
 - **Collections**: `createListSignal`, `createSetSignal`, `createMapSignal`, `createIterableSignal`, `createQueueSignal`
 - **History & Tracking**: `createChangeStackSignal` (Undo / Redo), `createTrackedSignal` (`initialValue` / `previousValue`)
 - **Async & Streams**: `createAsyncSignal`, `createFutureSignal`, `createStreamSignal`, `createComputedAsync`, `createComputedFrom`, `createTimerSignal`, `createConnect`
-- **Generic**: `trackSignal` (for `LinkedSignal`, `PersistedSignal`, `TickerSignal`, etc.) and `autoDispose(VoidCallback)`
+- **Generic**: `trackSignal` (for `LinkedSignal`, `PersistedSignal`, `TickerSignal`, etc.), `autoDispose(VoidCallback)`, and `autoDisposeAsync(Future<void> Function())`
 
 ### `WireController extends WireDisposable` & `WireReadyMixin`
 Designed for page-scoped or widget-scoped logic. Plain `WireController` subclasses register **zero** post-frame callbacks by default. When you genuinely need a callback after the first rendered frame, mix in `WireReadyMixin` on demand (`class HomeController extends WireController with WireReadyMixin`) to opt into `onReady()` via `WidgetsBinding.instance.addPostFrameCallback` (automatically skipped if closed before the frame completes).
@@ -100,8 +100,44 @@ if (Wire.isRegistered<SearchController>(tag: 'global_search')) {
 // Force delete permanent service
 Wire.delete<AuthService>(force: true);
 
-// Reset container (great for logout or test tearDown)
-Wire.reset(clearPermanent: true);
+// Safe lookup, lazy putIfAbsent & custom third-party dispose
+final existing = Wire.tryFind<SearchController>(tag: 'global_search');
+final client = Wire.putIfAbsent<HttpClient>(() => HttpClient(), dispose: (c) => c.close());
+
+// Transient & strongly-typed parameterized factories
+Wire.factory<OrderDraft>(() => OrderDraft());
+Wire.factoryParam<ItemDetail, int, String>((id, title) => ItemDetail(id, title));
+final detail = Wire.findParam<ItemDetail, int, String>(42, 'Specs');
+
+// Reset container (LIFO + exception-isolated; use resetAsync for async disposers)
+await Wire.resetAsync(clearPermanent: true);
+```
+
+## 2.5. Multi-Container, Stacked Scopes, Async Orchestration & Modules (v1.1.0)
+
+```dart
+// Standalone container & widget subtree isolation
+final testWire = Wire.createContainer(environment: WireEnv.test);
+WireContainerScope(container: testWire, child: const MyApp());
+
+// Stacked scopes with shadowing & automatic LIFO cleanup
+Wire.pushScope(
+  name: 'session',
+  init: (wire) => wire.put<SessionStore>(SessionStore()),
+);
+await Wire.popScopeAsync(); // Also supports dropScope / popScopesTill
+
+// Async orchestration: WireAsyncInitMixin, lazyPutAsync, dependsOn, isReady, allReady
+Wire.lazyPutAsync<AuthService>(() async => AuthService());
+Wire.putAsync<UserRepo>(() async => UserRepo(), dependsOn: [AuthService]);
+await Wire.allReady(timeout: const Duration(seconds: 5));
+
+// Modular registration & environment filtering
+Wire.configure(environment: WireEnv.prod);
+await Wire.installAllAsync([CoreModule(), AnalyticsModule()]);
+
+// Diagnostics (never triggers lazy builders)
+debugPrint(Wire.debugDump());
 ```
 
 ## 3. Three View-Binding Modes
@@ -179,6 +215,7 @@ Wraps any widget (`StatelessWidget`, `StatefulWidget`, or third-party widget) an
 ```dart
 WireScope<ProjectScopeController>(
   tag: activeRoomTag,
+  isolated: false, // Set `true` for per-mount isolated instances
   create: () => ProjectScopeController(roomName: activeRoomTag),
   builder: (context, controller) {
     return SignalBuilder(
@@ -188,7 +225,21 @@ WireScope<ProjectScopeController>(
     );
   },
 )
+
+// Flat multi-controller composition + WireScope.of<T>(context)
+MultiWireScope(
+  scopes: [
+    WireScopeEntry<FilterController>(create: () => FilterController(), isolated: true),
+    WireScopeEntry<ListController>(create: () => ListController(), isolated: true),
+  ],
+  builder: (context) {
+    final filter = WireScope.of<FilterController>(context);
+    return Text('Filter: ${filter.query.value}');
+  },
+)
 ```
+
+All three modes automatically refresh on `Wire.put(..., force: true)`, guard overlapping route transitions with reference counting, and support `isolated: true` (with `controllerOf(context)` on `WireView` and `WireScope.of<T>(context)` on `WireScope`).
 
 ## 4. Structured Logging (`WireLogger`)
 

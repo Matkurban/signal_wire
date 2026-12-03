@@ -69,6 +69,16 @@ class TestDisposable extends WireDisposable {
     autoDispose(() => cleanupOrder.add(label));
   }
 
+  /// 创建并返回一个临时副作用清理函数，用于验证提前清理后不残留内部闭包。
+  ///
+  /// Creates and returns a temporary effect cleanup handle to verify early
+  /// cleanup removes the closure from the internal disposer list.
+  EffectCleanup registerTempEffect() {
+    return createEffect(() {
+      count.value;
+    });
+  }
+
   @override
   void onClose() {
     cleanupOrder.add('onClose');

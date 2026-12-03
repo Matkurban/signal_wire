@@ -1,9 +1,27 @@
 import 'package:flutter/widgets.dart';
 
 import '../core/wire_controller.dart';
-import '../di/wire.dart';
+import '../di/wire_not_found_exception.dart';
 import '../log/wire_log_category.dart';
 import '../log/wire_logger.dart';
+import 'wire_widget_binding.dart';
+
+/// 内部 [InheritedWidget]，将 [WireScope] 当前绑定的控制器暴露给子树以支持
+/// `WireScope.of<T>(context)` 与 `WireScope.maybeOf<T>(context)`。
+///
+/// Private [InheritedWidget] exposing the active [WireScope] controller to
+/// descendants via `WireScope.of<T>(context)` and `WireScope.maybeOf<T>(context)`.
+final class _WireScopeInherited<T extends WireController>
+    extends InheritedWidget {
+  const _WireScopeInherited({required this.controller, required super.child});
+
+  final T controller;
+
+  @override
+  bool updateShouldNotify(covariant _WireScopeInherited<T> oldWidget) {
+    return !identical(oldWidget.controller, controller);
+  }
+}
 
 /// 模式 C：作用域包裹组件，将 [WireController] 的注册与销毁严格绑定到当前子树生命周期。
 ///
@@ -13,9 +31,13 @@ import '../log/wire_logger.dart';
 /// 允许包裹任意 Flutter 组件（包括 `StatelessWidget`、`StatefulWidget`、
 /// `SignalStatefulWidget` 或第三方组件）。泛型 [T] 严格约束为 [WireController]。
 ///
-/// Can wrap any Flutter widget (`StatelessWidget`, `StatefulWidget`,
-/// `SignalStatefulWidget`, or third-party widgets). Type [T] is strictly
-/// constrained to [WireController].
+/// 自动支持 `WireContainerScope`、[isolated] 独立实例隔离、`force: true` 强替换自动刷新、
+/// 路由转场重叠期引用计数防误删，并通过 [WireScope.of] / [WireScope.maybeOf] 向子树提供
+/// O(1) 控制器查找。
+///
+/// Supports `WireContainerScope`, [isolated] per-mount isolation, automatic
+/// rebuild on `force: true` swaps, reference-counted transitions, and O(1)
+/// descendant lookup via [WireScope.of] / [WireScope.maybeOf].
 class WireScope<T extends WireController> extends StatefulWidget {
   /// 创建一个控制器作用域包裹组件。
   ///
@@ -29,14 +51,17 @@ class WireScope<T extends WireController> extends StatefulWidget {
   /// - [create]：创建控制器实例的工厂函数。 / Factory creating the controller.
   /// - [tag]：可选的实例标签，用于区分同类型多实例。 / Optional tag for
   ///   distinguishing multiple instances of type [T].
+  /// - [isolated]：是否启用独立隔离实例模式（默认 `false`）。 / Whether to
+  ///   allocate a unique isolated instance per mount (default `false`).
   /// - [builder]：直接接收 `BuildContext` 与控制器实例的构建回调。 / Builder
   ///   callback receiving both `BuildContext` and the active controller.
-  /// - [child]：静态子组件（内部可通过 `Wire.find<T>(tag: ...)` 访问控制器）。
-  ///   Static child widget (can look up the controller via `Wire.find`).
+  /// - [child]：静态子组件（内部可通过 `WireScope.of<T>(context)` 或 `Wire.find<T>()` 访问）。
+  ///   Static child widget (can look up via `WireScope.of<T>(context)` or `Wire.find`).
   const WireScope({
     super.key,
     required this.create,
     this.tag,
+    this.isolated = false,
     this.builder,
     this.child,
   }) : assert(
@@ -44,16 +69,21 @@ class WireScope<T extends WireController> extends StatefulWidget {
          'WireScope requires either a `builder` or a `child`.',
        );
 
-  /// 控制器工厂函数，在 [WireScope] 初始化（或 [tag] 变更）时调用。
+  /// 控制器工厂函数，在 [WireScope] 初始化（或 [tag] / [isolated] 变更）时调用。
   ///
   /// Factory callback creating the controller when [WireScope] initializes
-  /// or when [tag] changes.
+  /// or when [tag] / [isolated] changes.
   final T Function() create;
 
   /// 可选的控制器实例标签。
   ///
   /// Optional tag distinguishing multiple instances of [T].
   final String? tag;
+
+  /// 是否启用独立隔离实例模式（默认 `false`）。
+  ///
+  /// Whether to allocate a unique isolated controller instance for this mount.
+  final bool isolated;
 
   /// 接收当前控制器实例的子树构建器。
   ///
@@ -66,6 +96,33 @@ class WireScope<T extends WireController> extends StatefulWidget {
   /// Optional static child widget rendered when [builder] is omitted.
   final Widget? child;
 
+  /// 向上查找最近的同类型 [WireScope] 所绑定的控制器实例（支持 `isolated: true`）。
+  ///
+  /// Looks up the nearest ancestor [WireScope] controller of type [T] in O(1)
+  /// (works seamlessly with `isolated: true`). Throws [WireNotFoundException]
+  /// if no matching ancestor [WireScope] exists.
+  ///
+  /// - [context]：当前构建上下文。 / Descendant build context.
+  static T of<T extends WireController>(BuildContext context) {
+    final T? found = maybeOf<T>(context);
+    if (found == null) {
+      throw WireNotFoundException(type: T);
+    }
+    return found;
+  }
+
+  /// 向上安全查找最近的同类型 [WireScope] 控制器实例；未找到时返回 `null`。
+  ///
+  /// Looks up the nearest ancestor [WireScope] controller of type [T],
+  /// returning `null` if none is found.
+  ///
+  /// - [context]：当前构建上下文。 / Descendant build context.
+  static T? maybeOf<T extends WireController>(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<_WireScopeInherited<T>>()
+        ?.controller;
+  }
+
   @override
   State<WireScope<T>> createState() => _WireScopeState<T>();
 }
@@ -73,29 +130,15 @@ class WireScope<T extends WireController> extends StatefulWidget {
 /// [WireScope] 对应的私有状态类，按 Flutter 标准与组件定义在同一文件中。
 ///
 /// Private [State] class backing [WireScope], managing controller registration,
-/// dynamic tag switching, and automatic disposal.
+/// dynamic tag switching, `force: true` auto-refresh, and automatic disposal.
 final class _WireScopeState<T extends WireController>
     extends State<WireScope<T>> {
-  /// 当前绑定的控制器实例。
+  /// 统一视图控制器绑定引擎。
   ///
-  /// Currently bound controller instance.
-  T? _controller;
-
-  /// 当前状态是否拥有控制器销毁权。
-  ///
-  /// Whether this state owns disposal of the bound controller.
-  bool _ownsController = false;
-
-  /// 当前状态实际创建的控制器引用，防止卸载时误删被外部 `force: true` 替换的新实例。
-  ///
-  /// Reference to the controller instance created by this state to avoid
-  /// deleting a newer instance installed via `Wire.put(..., force: true)`.
-  T? _createdController;
-
-  /// 绑定时记录的控制器标签。
-  ///
-  /// Tag recorded when the controller was bound.
-  String? _boundTag;
+  /// Unified widget controller binding helper.
+  final WireWidgetBinding<T> _binding = WireWidgetBinding<T>(
+    ownerLabel: 'WireScope',
+  );
 
   @override
   void initState() {
@@ -106,105 +149,53 @@ final class _WireScopeState<T extends WireController>
   @override
   void didUpdateWidget(covariant WireScope<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.tag != widget.tag) {
+    if (oldWidget.tag != widget.tag || oldWidget.isolated != widget.isolated) {
       WireLogger.debug(
         WireLogCategory.widget,
-        'WireScope tag changed from "${oldWidget.tag}" to "${widget.tag}"; rebinding controller.',
+        'WireScope configuration changed (tag: "${oldWidget.tag}" -> "${widget.tag}", '
+        'isolated: ${oldWidget.isolated} -> ${widget.isolated}); rebinding controller.',
         type: T,
         tag: widget.tag,
       );
-      _unbindController();
+      _binding.unbind();
       _bindController(widget);
     }
   }
 
   @override
   void dispose() {
-    _unbindController();
+    _binding.unbind();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final T active = _binding.resolveActive();
     final Widget Function(BuildContext context, T controller)? builder =
         widget.builder;
-    if (builder != null) {
-      return builder(context, _resolveActiveController());
-    }
-    return widget.child!;
+    final Widget content = builder != null
+        ? builder(context, active)
+        : widget.child!;
+    return _WireScopeInherited<T>(controller: active, child: content);
   }
 
-  /// 获取当前有效的控制器实例；若旧实例被外部 `force: true` 替换则自动切换至新实例。
+  /// 创建并绑定控制器到目标容器，并订阅强替换自动重建通知。
   ///
-  /// Resolves the active controller, transparently refreshing if the previous
-  /// instance was closed by an external `Wire.put(..., force: true)` call.
-  T _resolveActiveController() {
-    final T? cached = _controller;
-    if (cached != null && !cached.isClosed) {
-      return cached;
-    }
-    final String? effectiveTag = _boundTag ?? widget.tag;
-    WireLogger.info(
-      WireLogCategory.widget,
-      'WireScope refreshed controller reference after external replacement.',
-      type: T,
-      tag: effectiveTag,
-    );
-    final T refreshed = Wire.find<T>(tag: effectiveTag);
-    _controller = refreshed;
-    return refreshed;
-  }
-
-  /// 创建并注册控制器到 `Wire` 容器。
-  ///
-  /// Creates and registers the controller in `Wire`.
+  /// Binds the controller into the resolved container and subscribes to
+  /// `force: true` replacement notifications.
   void _bindController(WireScope<T> targetWidget) {
-    _boundTag = targetWidget.tag;
-    final T created = targetWidget.create();
-    final T active = Wire.put<T>(created, tag: _boundTag);
-    final bool isOwner = identical(active, created);
-    _controller = active;
-    _ownsController = isOwner;
-    _createdController = isOwner ? active : null;
-    WireLogger.debug(
-      WireLogCategory.widget,
-      'WireScope mounted and bound controller (ownsDisposal=$isOwner).',
-      type: T,
-      tag: _boundTag,
-    );
-  }
-
-  /// 按“谁创建、谁销毁”原则解绑并回收控制器。
-  ///
-  /// Safely disposes the controller if owned by this state and still active.
-  void _unbindController() {
-    if (_ownsController) {
-      final String? tagToDelete = _boundTag;
-      final T? ownedInstance = _createdController;
-      _ownsController = false;
-      _createdController = null;
-
-      if (Wire.isRegistered<T>(tag: tagToDelete)) {
-        final T current = Wire.find<T>(tag: tagToDelete);
-        if (ownedInstance == null || identical(current, ownedInstance)) {
-          WireLogger.debug(
-            WireLogCategory.widget,
-            'WireScope disposing owned controller.',
-            type: T,
-            tag: tagToDelete,
-          );
-          Wire.delete<T>(tag: tagToDelete);
-        } else {
-          WireLogger.info(
-            WireLogCategory.widget,
-            'WireScope skipped delete because controller was replaced externally.',
-            type: T,
-            tag: tagToDelete,
-          );
+    _binding.bind(
+      context: context,
+      tag: targetWidget.tag,
+      isolated: targetWidget.isolated,
+      createCandidate: targetWidget.create,
+      alwaysCreates: true,
+      onNeedsRebuild: () {
+        if (mounted) {
+          setState(() {});
         }
-      }
-    }
-    _controller = null;
-    _boundTag = null;
+      },
+      isMounted: () => mounted,
+    );
   }
 }

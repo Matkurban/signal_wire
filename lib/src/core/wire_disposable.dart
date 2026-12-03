@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
@@ -6,19 +7,30 @@ import 'package:signals_flutter/signals_flutter.dart';
 import '../log/wire_log_category.dart';
 import '../log/wire_logger.dart';
 
+/// 内部自动清理条目，统一记录同步与异步清理回调以保证严格 LIFO 销毁顺序。
+///
+/// Internal disposal entry unifying synchronous and asynchronous cleanup
+/// callbacks so they execute in strict LIFO order.
+final class _WireDisposerEntry {
+  const _WireDisposerEntry({required this.callback, required this.isAsync});
+
+  final FutureOr<void> Function() callback;
+  final bool isAsync;
+}
+
 /// 生命周期与自动资源回收基类。
 ///
 /// Base class for lifecycle management and automatic resource disposal.
 ///
 /// 提供防重复触发的 [onInit] 与 [onClose] 生命周期钩子，并完整覆盖
 /// `signals_flutter` 全家族信号的自动生命周期托管（核心信号、集合信号、
-/// 历史/追踪信号、异步信号、流连接与通用清理回调）。当 [onClose] 触发时，
-/// 所有已登记的资源将按后进先出（LIFO）顺序自动释放，彻底杜绝内存泄漏。
+/// 历史/追踪信号、异步信号、流连接与同步/异步通用清理回调）。当 [onClose]
+/// 触发时，所有已登记的资源将按后进先出（LIFO）顺序自动释放，彻底杜绝内存泄漏。
 ///
 /// Provides idempotent [onInit] and [onClose] lifecycle hooks along with
 /// full automatic disposal helpers for the entire `signals_flutter` signal
 /// family (core primitives, reactive collections, history/tracked signals,
-/// async signals, stream connections, and generic cleanup callbacks).
+/// async signals, stream connections, and sync/async generic cleanup callbacks).
 abstract class WireDisposable {
   /// 标记当前实例是否已完成初始化。
   ///
@@ -30,10 +42,11 @@ abstract class WireDisposable {
   /// Whether this instance has already been closed and disposed.
   bool _isClosed = false;
 
-  /// 已收集的自动清理回调队列。
+  /// 已收集的自动清理回调队列（同步与异步共用同一列表以严格保持 LIFO 顺序）。
   ///
-  /// Queue of collected automatic disposal callbacks.
-  final List<VoidCallback> _disposers = <VoidCallback>[];
+  /// Unified ordered queue of sync and async automatic disposal callbacks to
+  /// guarantee strict LIFO execution order.
+  final List<_WireDisposerEntry> _disposers = <_WireDisposerEntry>[];
 
   /// 当前实例是否已完成初始化。
   ///
@@ -44,6 +57,19 @@ abstract class WireDisposable {
   ///
   /// Returns `true` if [onClose] has already been invoked.
   bool get isClosed => _isClosed;
+
+  /// 当前已登记的自动清理回调数量（仅内部诊断与测试用途）。
+  ///
+  /// Number of currently queued automatic disposer callbacks (internal use).
+  @internal
+  int get disposerCount => _disposers.length;
+
+  /// 当前是否包含尚未执行的异步清理回调。
+  ///
+  /// Whether this instance has any queued asynchronous cleanup callbacks.
+  @internal
+  bool get hasAsyncDisposers =>
+      _disposers.any((_WireDisposerEntry entry) => entry.isAsync);
 
   /// 初始化生命周期钩子，在实例注册进容器后自动调用一次。
   ///
@@ -59,10 +85,11 @@ abstract class WireDisposable {
   /// removed from the container.
   ///
   /// 子类重写时请调用 `super.onClose()`。即使此方法抛出异常，
-  /// 已通过 [autoDispose] 收集的资源仍会被安全释放。
+  /// 已通过 [autoDispose] / [autoDisposeAsync] 收集的资源仍会被安全释放。
   ///
   /// Subclasses should call `super.onClose()`. Even if this method throws,
-  /// all resources collected via [autoDispose] are still safely released.
+  /// all resources collected via [autoDispose] and [autoDisposeAsync] are
+  /// still safely released.
   @protected
   @mustCallSuper
   void onClose() {}
@@ -132,9 +159,13 @@ abstract class WireDisposable {
   ///
   /// Creates a reactive side [effect] bound to this instance's lifecycle.
   ///
-  /// 返回幂等清理函数 [EffectCleanup]，可提前手动停止或交由 [onClose] 自动释放。
-  /// Returns an idempotent [EffectCleanup] callback safe to invoke early or
-  /// leave for automatic disposal in [onClose].
+  /// 返回幂等清理函数 [EffectCleanup]，提前手动停止时会同步从内部清理列表移除，
+  /// 避免长生命周期服务反复创建/停止临时副作用造成闭包残留；未手动调用时则由
+  /// [onClose] 自动释放。
+  ///
+  /// Returns an idempotent [EffectCleanup] callback. Calling it early removes
+  /// the closure from the internal disposer list immediately to prevent
+  /// retention in long-lived services; otherwise it is disposed in [onClose].
   ///
   /// - [compute]：副作用回调。 / Side-effect callback.
   /// - [options]：可选副作用配置项。 / Optional [EffectOptions].
@@ -142,15 +173,28 @@ abstract class WireDisposable {
   EffectCleanup createEffect(Function() compute, {EffectOptions? options}) {
     final EffectCleanup rawCleanup = effect(compute, options: options);
     bool cleaned = false;
+    late final _WireDisposerEntry entry;
+
     void safeCleanup() {
       if (cleaned) {
         return;
       }
       cleaned = true;
+      _disposers.remove(entry);
       rawCleanup();
     }
 
-    autoDispose(safeCleanup);
+    entry = _WireDisposerEntry(callback: safeCleanup, isAsync: false);
+    if (_isClosed) {
+      WireLogger.warning(
+        WireLogCategory.lifecycle,
+        'createEffect() called on an already closed instance; cleaning up immediately.',
+        type: runtimeType,
+      );
+      safeCleanup();
+    } else {
+      _disposers.add(entry);
+    }
     return safeCleanup;
   }
 
@@ -426,16 +470,17 @@ abstract class WireDisposable {
     return target;
   }
 
-  /// 注册一个通用资源清理回调，在 [onClose] 时自动执行。
+  /// 注册一个同步通用资源清理回调，在 [onClose] 时按 LIFO 逆序自动执行。
   ///
-  /// Registers a generic cleanup callback to be executed automatically when
-  /// [onClose] runs.
+  /// Registers a synchronous cleanup callback to be executed automatically in
+  /// LIFO order when [onClose] runs.
   ///
   /// 若调用此方法时当前实例已经处于 [isClosed] 状态，将输出警告并立即执行 [cleanup] 防止泄漏。
   /// If this instance is already closed ([isClosed] is `true`), logs a warning
   /// and invokes [cleanup] immediately to prevent resource leaks.
   ///
-  /// - [cleanup]：待执行的资源释放回调。 / Cleanup callback to run on disposal.
+  /// - [cleanup]：待执行的同步资源释放回调。 / Sync cleanup callback to run on
+  ///   disposal.
   @protected
   void autoDispose(VoidCallback cleanup) {
     if (_isClosed) {
@@ -447,7 +492,36 @@ abstract class WireDisposable {
       cleanup();
       return;
     }
-    _disposers.add(cleanup);
+    _disposers.add(_WireDisposerEntry(callback: cleanup, isAsync: false));
+  }
+
+  /// 注册一个异步资源清理回调，与 [autoDispose] 共享同一有序队列并按 LIFO 逆序执行。
+  ///
+  /// Registers an asynchronous cleanup callback sharing the same LIFO queue
+  /// with [autoDispose].
+  ///
+  /// 当通过 `deleteAsync`、`resetAsync`、`popScopeAsync` 或 `dropScopeAsync`
+  /// 销毁实例时，容器会完整 `await` 该回调；若通过同步 `delete`/`reset`/`popScope`
+  /// 销毁，容器仍会触发该异步回调并捕获潜在异常，同时输出警告建议改用异步销毁 API。
+  ///
+  /// Awaited in full by `deleteAsync`, `resetAsync`, `popScopeAsync`, and
+  /// `dropScopeAsync`. If disposed synchronously, still triggered with error
+  /// capture and a warning advising the `*Async` counterpart.
+  ///
+  /// - [cleanup]：待执行的异步资源释放回调。 / Async cleanup callback to run on
+  ///   disposal.
+  @protected
+  void autoDisposeAsync(Future<void> Function() cleanup) {
+    if (_isClosed) {
+      WireLogger.warning(
+        WireLogCategory.lifecycle,
+        'autoDisposeAsync() called on an already closed instance; triggering cleanup immediately.',
+        type: runtimeType,
+      );
+      _triggerAsyncSafely(cleanup, label: 'late autoDisposeAsync()');
+      return;
+    }
+    _disposers.add(_WireDisposerEntry(callback: cleanup, isAsync: true));
   }
 
   /// 内部初始化调度方法，供容器调用，具备防重复初始化保护。
@@ -469,10 +543,10 @@ abstract class WireDisposable {
     onInit();
   }
 
-  /// 内部销毁调度方法，供容器调用，具备防重复销毁与异常隔离保护。
+  /// 内部同步销毁调度方法，供容器调用，具备防重复销毁与异常隔离保护。
   ///
-  /// Internal disposal entry point invoked by the DI container with
-  /// duplicate-close protection and exception safety.
+  /// Internal synchronous disposal entry point invoked by the DI container
+  /// with duplicate-close protection and exception safety.
   @internal
   void internalClose() {
     if (_isClosed) {
@@ -506,14 +580,28 @@ abstract class WireDisposable {
         stackTrace: stackTrace,
       );
     } finally {
-      final List<VoidCallback> disposersSnapshot = List<VoidCallback>.of(
-        _disposers,
-      );
+      final List<_WireDisposerEntry> disposersSnapshot =
+          List<_WireDisposerEntry>.of(_disposers);
       _disposers.clear();
 
+      bool warnedAsync = false;
       for (int i = disposersSnapshot.length - 1; i >= 0; i--) {
+        final _WireDisposerEntry entry = disposersSnapshot[i];
+        if (entry.isAsync) {
+          if (!warnedAsync) {
+            warnedAsync = true;
+            WireLogger.warning(
+              WireLogCategory.lifecycle,
+              'Synchronous close invoked on instance with autoDisposeAsync() callbacks; '
+              'prefer deleteAsync()/resetAsync()/popScopeAsync() to await async cleanup.',
+              type: runtimeType,
+            );
+          }
+          _triggerAsyncSafely(entry.callback, label: 'autoDisposeAsync #$i');
+          continue;
+        }
         try {
-          disposersSnapshot[i]();
+          entry.callback();
         } catch (error, stackTrace) {
           capturedError ??= error;
           capturedStackTrace ??= stackTrace;
@@ -530,6 +618,172 @@ abstract class WireDisposable {
 
     if (capturedError != null && capturedStackTrace != null) {
       Error.throwWithStackTrace(capturedError, capturedStackTrace);
+    }
+  }
+
+  /// 内部异步销毁调度方法，按 LIFO 逆序完整等待所有同步与异步清理回调。
+  ///
+  /// Internal asynchronous disposal entry point that awaits all queued sync
+  /// and async disposers in strict LIFO order with exception isolation.
+  @internal
+  Future<void> internalCloseAsync() async {
+    if (_isClosed) {
+      WireLogger.verbose(
+        WireLogCategory.lifecycle,
+        'Skipped duplicate internalCloseAsync().',
+        type: runtimeType,
+      );
+      return;
+    }
+    _isClosed = true;
+    WireLogger.debug(
+      WireLogCategory.lifecycle,
+      'onClose() [async] with ${_disposers.length} auto-disposer(s).',
+      type: runtimeType,
+    );
+
+    Object? capturedError;
+    StackTrace? capturedStackTrace;
+
+    try {
+      onClose();
+    } catch (error, stackTrace) {
+      capturedError = error;
+      capturedStackTrace = stackTrace;
+      WireLogger.error(
+        WireLogCategory.lifecycle,
+        'Exception thrown inside onClose().',
+        type: runtimeType,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final List<_WireDisposerEntry> disposersSnapshot =
+        List<_WireDisposerEntry>.of(_disposers);
+    _disposers.clear();
+
+    for (int i = disposersSnapshot.length - 1; i >= 0; i--) {
+      try {
+        await disposersSnapshot[i].callback();
+      } catch (error, stackTrace) {
+        capturedError ??= error;
+        capturedStackTrace ??= stackTrace;
+        WireLogger.error(
+          WireLogCategory.lifecycle,
+          'Exception thrown while running disposer callback #$i.',
+          type: runtimeType,
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    }
+
+    if (capturedError != null && capturedStackTrace != null) {
+      Error.throwWithStackTrace(capturedError, capturedStackTrace);
+    }
+  }
+
+  /// 仅安全释放已登记的内部资源回调，不触发用户 [onClose]。
+  ///
+  /// Safely releases queued internal disposers without invoking user [onClose].
+  ///
+  /// 用于 `onInit()` 失败回滚或丢弃未注册的候选控制器实例，确保已创建的信号不泄漏。
+  /// Used during `onInit()` failure rollback or when discarding an unregistered
+  /// candidate controller so constructor-created signals do not leak.
+  @internal
+  void internalDisposeResourcesOnly() {
+    if (_isClosed) {
+      return;
+    }
+    _isClosed = true;
+    final List<_WireDisposerEntry> disposersSnapshot =
+        List<_WireDisposerEntry>.of(_disposers);
+    _disposers.clear();
+
+    for (int i = disposersSnapshot.length - 1; i >= 0; i--) {
+      final _WireDisposerEntry entry = disposersSnapshot[i];
+      if (entry.isAsync) {
+        _triggerAsyncSafely(
+          entry.callback,
+          label: 'rollback autoDisposeAsync #$i',
+        );
+        continue;
+      }
+      try {
+        entry.callback();
+      } catch (error, stackTrace) {
+        WireLogger.error(
+          WireLogCategory.lifecycle,
+          'Exception thrown during rollback cleanup #$i.',
+          type: runtimeType,
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    }
+  }
+
+  /// 仅异步安全释放已登记的内部资源回调，不触发用户 [onClose]。
+  ///
+  /// Asynchronously releases queued internal disposers without invoking user
+  /// [onClose], used during async initialization rollback or cancellation.
+  @internal
+  Future<void> internalDisposeResourcesOnlyAsync() async {
+    if (_isClosed) {
+      return;
+    }
+    _isClosed = true;
+    final List<_WireDisposerEntry> disposersSnapshot =
+        List<_WireDisposerEntry>.of(_disposers);
+    _disposers.clear();
+
+    for (int i = disposersSnapshot.length - 1; i >= 0; i--) {
+      try {
+        await disposersSnapshot[i].callback();
+      } catch (error, stackTrace) {
+        WireLogger.error(
+          WireLogCategory.lifecycle,
+          'Exception thrown during async rollback cleanup #$i.',
+          type: runtimeType,
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    }
+  }
+
+  /// 在同步路径中安全触发异步清理回调并捕获同步与异步异常，防止未捕获异常泄漏。
+  ///
+  /// Safely triggers an async cleanup callback from a synchronous path,
+  /// capturing both synchronous throws and Future rejections.
+  void _triggerAsyncSafely(
+    FutureOr<void> Function() callback, {
+    required String label,
+  }) {
+    try {
+      final FutureOr<void> result = callback();
+      if (result is Future<void>) {
+        unawaited(
+          result.catchError((Object error, StackTrace stackTrace) {
+            WireLogger.error(
+              WireLogCategory.lifecycle,
+              'Async exception thrown while running $label.',
+              type: runtimeType,
+              error: error,
+              stackTrace: stackTrace,
+            );
+          }),
+        );
+      }
+    } catch (error, stackTrace) {
+      WireLogger.error(
+        WireLogCategory.lifecycle,
+        'Exception thrown while starting $label.',
+        type: runtimeType,
+        error: error,
+        stackTrace: stackTrace,
+      );
     }
   }
 }

@@ -1,9 +1,9 @@
 import 'package:flutter/widgets.dart';
 
 import '../core/wire_controller.dart';
-import '../di/wire.dart';
 import '../log/wire_log_category.dart';
 import '../log/wire_logger.dart';
+import 'wire_widget_binding.dart';
 
 /// 模式 B：面向 [StatefulWidget] 的控制器生命周期混入。
 ///
@@ -13,37 +13,34 @@ import '../log/wire_logger.dart';
 /// `TickerProviderStateMixin`、`AutomaticKeepAliveClientMixin` 或配合
 /// `SignalStatefulWidget` 使用）。泛型 [T] 严格约束为 [WireController]。
 ///
+/// 自动支持 `WireContainerScope`、动态 [tag] 切换、[isolated] 多实例隔离、
+/// 路由转场重叠期引用计数防误删以及 `force: true` 强替换自动刷新。
+///
 /// Designed for [StatefulWidget] pages that also mix in `SignalsMixin`,
 /// `TickerProviderStateMixin`, `AutomaticKeepAliveClientMixin`, or extend
-/// `SignalStatefulWidget`. Type [T] is strictly constrained to [WireController].
+/// `SignalStatefulWidget`. Supports `WireContainerScope`, dynamic [tag]
+/// switching, [isolated] mode, reference-counted transitions, and automatic
+/// rebuild on `force: true` replacement.
 mixin WireStateMixin<W extends StatefulWidget, T extends WireController>
     on State<W> {
-  /// 缓存的当前控制器实例引用。
+  /// 统一视图控制器绑定引擎。
   ///
-  /// Cached reference to the bound controller instance.
-  T? _controller;
-
-  /// 当前 [State] 是否拥有所绑定控制器的销毁权。
-  ///
-  /// Whether this [State] owns disposal of the bound controller.
-  bool _ownsController = false;
-
-  /// 当前 [State] 实际创建的控制器实例引用，防止误删被外部 `force: true` 替换的新实例。
-  ///
-  /// Reference to the instance created by this [State] to avoid deleting a
-  /// newer instance installed via `Wire.put(..., force: true)`.
-  T? _createdController;
-
-  /// 绑定时记录的控制器标签。
-  ///
-  /// Tag recorded when the controller was bound.
-  String? _boundTag;
+  /// Unified widget controller binding helper.
+  final WireWidgetBinding<T> _binding = WireWidgetBinding<T>(
+    ownerLabel: 'WireStateMixin',
+  );
 
   /// 可选的控制器实例标签，用于区分同类型多实例。
   ///
   /// Optional tag distinguishing multiple instances of the same controller
   /// type [T].
   String? get tag => null;
+
+  /// 是否启用独立隔离实例模式（默认 `false`）。
+  ///
+  /// Whether to allocate an isolated controller instance unique to this
+  /// [State] (defaults to `false`).
+  bool get isolated => false;
 
   /// 可选的控制器创建方法。
   ///
@@ -54,88 +51,56 @@ mixin WireStateMixin<W extends StatefulWidget, T extends WireController>
   ///
   /// Returns the controller instance bound to this [State].
   ///
-  /// 若外部曾通过 `Wire.put(..., force: true)` 强制替换了同键控制器导致缓存的旧实例已关闭，
-  /// 此属性会自动同步为容器中的最新活跃实例，确保界面不出现已销毁信号读取异常。
-  T get controller {
-    final T? cached = _controller;
-    if (cached != null && !cached.isClosed) {
-      return cached;
-    }
-
-    final String? effectiveTag = _boundTag ?? tag;
-    WireLogger.info(
-      WireLogCategory.widget,
-      'WireStateMixin refreshed controller reference after external replacement.',
-      type: T,
-      tag: effectiveTag,
-    );
-    final T refreshed = Wire.find<T>(tag: effectiveTag);
-    _controller = refreshed;
-    return refreshed;
-  }
+  /// 若外部曾通过 `Wire.put(..., force: true)` 强制替换了同键控制器，此属性会
+  /// 自动同步为容器中的最新活跃实例并触发界面重建。
+  T get controller => _binding.resolveActive();
 
   @override
   void initState() {
     super.initState();
-    _boundTag = tag;
+    _bindController();
+  }
 
-    final T? created = wire();
-    if (created != null) {
-      final T active = Wire.put<T>(created, tag: _boundTag);
-      final bool isOwner = identical(active, created);
-      _controller = active;
-      _ownsController = isOwner;
-      _createdController = isOwner ? active : null;
+  @override
+  void didUpdateWidget(covariant W oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final String? nextTag = tag;
+    final bool nextIsolated = isolated;
+    if (nextTag != _binding.rawTag || nextIsolated != _binding.isolated) {
       WireLogger.debug(
         WireLogCategory.widget,
-        'WireStateMixin initialized and bound controller (ownsDisposal=$isOwner).',
+        'WireStateMixin configuration changed (tag: "${_binding.rawTag}" -> "$nextTag", '
+        'isolated: ${_binding.isolated} -> $nextIsolated); rebinding controller.',
         type: T,
-        tag: _boundTag,
+        tag: nextTag,
       );
-    } else {
-      _controller = Wire.find<T>(tag: _boundTag);
-      _ownsController = false;
-      _createdController = null;
-      WireLogger.debug(
-        WireLogCategory.widget,
-        'WireStateMixin initialized and attached to external controller.',
-        type: T,
-        tag: _boundTag,
-      );
+      _binding.unbind();
+      _bindController();
     }
   }
 
   @override
   void dispose() {
-    if (_ownsController) {
-      final String? tagToDelete = _boundTag;
-      final T? ownedInstance = _createdController;
-      _ownsController = false;
-      _createdController = null;
-
-      if (Wire.isRegistered<T>(tag: tagToDelete)) {
-        final T current = Wire.find<T>(tag: tagToDelete);
-        if (ownedInstance == null || identical(current, ownedInstance)) {
-          WireLogger.debug(
-            WireLogCategory.widget,
-            'WireStateMixin disposing owned controller.',
-            type: T,
-            tag: tagToDelete,
-          );
-          Wire.delete<T>(tag: tagToDelete);
-        } else {
-          WireLogger.info(
-            WireLogCategory.widget,
-            'WireStateMixin skipped delete because controller was replaced externally.',
-            type: T,
-            tag: tagToDelete,
-          );
-        }
-      }
-    }
-
-    _controller = null;
-    _boundTag = null;
+    _binding.unbind();
     super.dispose();
+  }
+
+  /// 执行控制器绑定并注册强替换自动重建监听。
+  ///
+  /// Binds the controller and subscribes to `force: true` rebuild triggers.
+  void _bindController() {
+    _binding.bind(
+      context: context,
+      tag: tag,
+      isolated: isolated,
+      createCandidate: wire,
+      alwaysCreates: false,
+      onNeedsRebuild: () {
+        if (mounted) {
+          setState(() {});
+        }
+      },
+      isMounted: () => mounted,
+    );
   }
 }

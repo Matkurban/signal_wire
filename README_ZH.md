@@ -17,7 +17,7 @@
 
 ```yaml
 dependencies:
-  signal_wire: ^1.0.0
+  signal_wire: ^1.1.0
 ```
 
 只需引入唯一入口（已自动 re-export `signals_flutter`）：
@@ -36,7 +36,7 @@ import 'package:signal_wire/signal_wire.dart';
 - **响应式集合**：`createListSignal`、`createSetSignal`、`createMapSignal`、`createIterableSignal`、`createQueueSignal`
 - **历史与追踪**：`createChangeStackSignal`（撤销/重做 Undo/Redo）、`createTrackedSignal`（追踪初始值与上一次值）
 - **异步与流**：`createAsyncSignal`、`createFutureSignal`、`createStreamSignal`、`createComputedAsync`、`createComputedFrom`、`createTimerSignal`、`createConnect`
-- **通用托管**：`trackSignal`（一键托管 `LinkedSignal`、`PersistedSignal`、`TickerSignal` 等任意信号）与 `autoDispose(VoidCallback)`
+- **通用托管**：`trackSignal`（一键托管 `LinkedSignal`、`PersistedSignal`、`TickerSignal` 等任意信号）、`autoDispose(VoidCallback)` 与 `autoDisposeAsync(Future<void> Function())`
 
 ### `WireController extends WireDisposable` 与 `WireReadyMixin`（按需首帧就绪）
 面向 UI 视图层，默认随所属页面或作用域卸载而自动销毁。普通 `WireController` **默认不注册任何首帧帧回调**（零冗余开销）；仅在确实需要首帧渲染完成后执行逻辑时，按需混入 `WireReadyMixin`（`class HomeController extends WireController with WireReadyMixin`），即可获得经 `WidgetsBinding.instance.addPostFrameCallback` 调度的 `onReady()` 钩子（若在首帧前已被销毁则自动跳过）。
@@ -100,8 +100,44 @@ if (Wire.isRegistered<SearchController>(tag: 'global_search')) {
 // 强制销毁常驻服务
 Wire.delete<AuthService>(force: true);
 
-// 批量重置容器（适合退出登录或单元测试 tearDown）
-Wire.reset(clearPermanent: true);
+// 安全查找、不浪费构造的 putIfAbsent 与第三方对象自定义 dispose
+final existing = Wire.tryFind<SearchController>(tag: 'global_search');
+final client = Wire.putIfAbsent<HttpClient>(() => HttpClient(), dispose: (c) => c.close());
+
+// 无参瞬态工厂与编译期强类型带参工厂
+Wire.factory<OrderDraft>(() => OrderDraft());
+Wire.factoryParam<ItemDetail, int, String>((id, title) => ItemDetail(id, title));
+final detail = Wire.findParam<ItemDetail, int, String>(42, 'Specs');
+
+// 批量重置容器（LIFO 逆序 + 异常隔离；含异步清理时使用 resetAsync）
+await Wire.resetAsync(clearPermanent: true);
+```
+
+## 2.5. 多容器、栈式作用域、异步编排与模块化（v1.1.0）
+
+```dart
+// 独立容器实例与局部组件树隔离
+final testWire = Wire.createContainer(environment: WireEnv.test);
+WireContainerScope(container: testWire, child: const MyApp());
+
+// 栈式作用域（上层遮蔽下层，弹出时 LIFO 自动销毁该层全部条目）
+Wire.pushScope(
+  name: 'session',
+  init: (wire) => wire.put<SessionStore>(SessionStore()),
+);
+await Wire.popScopeAsync(); // 亦支持 dropScope / popScopesTill
+
+// 异步依赖编排：WireAsyncInitMixin、lazyPutAsync、dependsOn、isReady、allReady
+Wire.lazyPutAsync<AuthService>(() async => AuthService());
+Wire.putAsync<UserRepo>(() async => UserRepo(), dependsOn: [AuthService]);
+await Wire.allReady(timeout: const Duration(seconds: 5));
+
+// 模块化注册与环境过滤
+Wire.configure(environment: WireEnv.prod);
+await Wire.installAllAsync([CoreModule(), AnalyticsModule()]);
+
+// 容器调试自检（绝不触发懒加载）
+debugPrint(Wire.debugDump());
 ```
 
 ## 3. 视图层与页面逻辑绑定的三种模式
@@ -179,6 +215,7 @@ class _DraftEditorPageState extends State<DraftEditorPage>
 ```dart
 WireScope<ProjectScopeController>(
   tag: activeRoomTag,
+  isolated: false, // 设为 `true` 时每次挂载完全独立隔离
   create: () => ProjectScopeController(roomName: activeRoomTag),
   builder: (context, controller) {
     return SignalBuilder(
@@ -188,7 +225,21 @@ WireScope<ProjectScopeController>(
     );
   },
 )
+
+// 扁平化多控制器组合 + WireScope.of<T>(context)
+MultiWireScope(
+  scopes: [
+    WireScopeEntry<FilterController>(create: () => FilterController(), isolated: true),
+    WireScopeEntry<ListController>(create: () => ListController(), isolated: true),
+  ],
+  builder: (context) {
+    final filter = WireScope.of<FilterController>(context);
+    return Text('筛选条件: ${filter.query.value}');
+  },
+)
 ```
+
+三种模式均原生支持 `Wire.put(..., force: true)` 自动刷新 UI、路由转场重叠期引用计数防误删以及 `isolated: true` 独立实例模式（`WireView` 提供 `controllerOf(context)`，`WireScope` 提供 `WireScope.of<T>(context)`）。
 
 ## 4. 结构化日志系统（`WireLogger`）
 

@@ -1,3 +1,22 @@
+## 1.1.0
+
+* **Breaking Changes**: None (100% backwards-compatible with `1.0.0`).
+* **Bug Fixes**:
+  * **Circular Dependency Detection & `onInit()` Rollback**: Added synchronous and zone-scoped asynchronous resolution tracking throwing `WireCircularDependencyException` with the full cycle path (e.g. `A -> B -> A`), automatic container rollback on `onInit()` / `onInitAsync()` errors (preserving previous entries intact on `force: true` swaps), and explicit `<T>` validation rejecting implicit `dynamic`.
+  * **Race-Safe `putAsync` Cancellation & Orphan Cleanup**: Assigned cancellable task tokens so `reset(clearPermanent: false/true)`, `delete`, `popScope`/`dropScope`, and `force: true` replacements cancel in-flight async tasks, prevent zombie write-backs, dispose orphan instances safely, and surface `StateError` to cancelled callers.
+  * **`lazyPut` Semantics**: Preserved explicit `permanent: false` even for `WireService`, added `force: true` support, distinguished instantiated state via an explicit boolean flag (supporting nullable types), and ensured non-forced `delete()` on an uninstantiated `fenix: true` entry returns `false`.
+  * **LIFO & Exception-Isolated `reset()`**: Changed disposal order from FIFO to strict LIFO with per-entry exception isolation, rethrowing the first captured error only after all remaining entries are disposed.
+  * **Side-Effect-Free View Unmount**: Switched view unmount checks to internal `peek` hooks so replacing a key with an uninstantiated `lazyPut` never triggers lazy construction during `dispose` / `unmount`.
+  * **`WireStateMixin` Dynamic `tag` Switching**: Added `didUpdateWidget` support to rebind and dispose old controllers when `tag` or `isolated` changes.
+  * **`createEffect` Early Cleanup**: Removed manually cleaned effect closures from the internal `_disposers` list immediately to prevent accumulation in long-lived services.
+* **New Features**:
+  * **Multi-Container & Stacked Scopes**: Added `WireContainer`, `Wire.instance`, `Wire.createContainer`, `WireContainerScope`, and scope stack APIs (`pushScope`, `pushScopeAsync`, `popScope`, `popScopeAsync`, `dropScope`, `dropScopeAsync`, `popScopesTill`, `popScopesTillAsync`, `currentScopeName`, `scopeNames`, `hasScope`) with top-down shadowing.
+  * **Expanded Registration & Strongly-Typed Factories**: Added `tryFind`, `putIfAbsent`, `isInstantiated`, custom `dispose` callbacks for third-party objects, parameterless `factory<T>`, and compile-time strongly-typed `factoryParam<T, P1, P2>` / `findParam` / `tryFindParam` and `factoryParam1<T, P>` / `findParam1` / `tryFindParam1`.
+  * **Async Orchestration & Async Lifecycle**: Added `lazyPutAsync`, `findAsync`, `isReady`, `allReady`, `dependsOn`, opt-in `WireAsyncInitMixin` (`onInitAsync` + `isAsyncInitialized`), `WireDisposable.autoDisposeAsync`, and async disposal APIs (`deleteAsync`, `resetAsync`, `popScopeAsync`, `dropScopeAsync`, `popScopesTillAsync`).
+  * **Modular Registration & Environment Isolation**: Added `WireEnv` (`dev`, `prod`, `test`), `Wire.configure(environment: ...)`, `env` filters on void registration APIs, `whenEnv`, and `WireModule` (`install`, `installAll`, `installAsync`, `installAllAsync`).
+  * **View Layer Robustness & Composition**: Added reference-counted route-transition protection (`widgetRefCount`), `isolated: true` mode across `WireView` (with `controllerOf(context)`), `WireStateMixin`, and `WireScope`, automatic UI refresh on `force: true` swaps without manual revision signals, `WireScope.of<T>(context)` / `maybeOf<T>(context)`, and flat `MultiWireScope` + `WireScopeEntry`.
+  * **Container Diagnostics**: Added immutable `WireEntrySnapshot`, `WireEntryKind`, `registeredEntries` (side-effect-free), and `debugDump()`.
+
 ## 1.0.0
 
 * Initial stable release of `signal_wire`, a pure-Dart Flutter state management, dependency injection, and automatic lifecycle disposal package built on `signals_flutter`.
