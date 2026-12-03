@@ -30,9 +30,16 @@ final class WireEntry<T> {
   ///   for parameterized transient factories.
   /// - [paramArity]：带参工厂参数个数（`1` 或 `2`）。 / Parameter arity (`1`
   ///   or `2`) for parameterized factories.
-  /// - [param1Type]：第一参数期望类型。 / Expected type of parameter 1.
+  /// - [param1Type]：第一参数期望类型（用于错误提示）。 / Expected type of
+  ///   parameter 1 (used in diagnostics).
   /// - [param2Type]：第二参数期望类型（单参时为 `null`）。 / Expected type of
   ///   parameter 2 (`null` for single-param factories).
+  /// - [acceptsParam1]：校验第一参数运行期是否可赋值给 `P1`（兼容可空与子类型）。 /
+  ///   Runtime assignability predicate for parameter 1 (supports nullability
+  ///   and subtypes).
+  /// - [acceptsParam2]：校验第二参数运行期是否可赋值给 `P2`（兼容可空与子类型）。 /
+  ///   Runtime assignability predicate for parameter 2 (supports nullability
+  ///   and subtypes).
   /// - [explicitPermanent]：用户是否显式指定了 `permanent`（`null` 表示自动推导）。
   ///   Whether `permanent` was explicitly provided (`null` means auto-infer).
   /// - [permanent]：当前生效的常驻保护标记。 / Effective permanent flag.
@@ -53,6 +60,8 @@ final class WireEntry<T> {
     this.paramArity = 0,
     this.param1Type,
     this.param2Type,
+    this.acceptsParam1,
+    this.acceptsParam2,
     required this.explicitPermanent,
     required this.permanent,
     required this.fenix,
@@ -111,6 +120,16 @@ final class WireEntry<T> {
   ///
   /// Expected static type for the second factory parameter.
   final Type? param2Type;
+
+  /// 第一参数运行期类型兼容校验函数（`v is P1`）。
+  ///
+  /// Runtime type compatibility check for parameter 1 (`v is P1`).
+  final bool Function(Object? value)? acceptsParam1;
+
+  /// 第二参数运行期类型兼容校验函数（`v is P2`）。
+  ///
+  /// Runtime type compatibility check for parameter 2 (`v is P2`).
+  final bool Function(Object? value)? acceptsParam2;
 
   /// 用户显式传入的 `permanent` 参数；`null` 表示由运行时类型自动推导。
   ///

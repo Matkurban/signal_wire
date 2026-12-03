@@ -5,6 +5,8 @@ import 'package:meta/meta.dart';
 import '../core/wire_controller.dart';
 import '../di/wire.dart';
 import '../di/wire_container.dart';
+import '../di/wire_entry.dart';
+import '../di/wire_entry_kind.dart';
 import '../log/wire_log_category.dart';
 import '../log/wire_logger.dart';
 import 'wire_container_scope.dart';
@@ -106,10 +108,7 @@ final class WireWidgetBinding<T extends WireController> {
   /// Resolves the nearest [WireContainer] from [context] without registering
   /// an inherited dependency (safe in `mount` / `initState`).
   static WireContainer resolveContainer(BuildContext context) {
-    return context
-            .getInheritedWidgetOfExactType<WireContainerScope>()
-            ?.container ??
-        Wire.instance;
+    return WireContainerScope.of(context, listen: false);
   }
 
   /// 执行绑定：解析容器、创建或附着控制器并订阅 `force: true` 替换事件。
@@ -143,10 +142,23 @@ final class WireWidgetBinding<T extends WireController> {
     _isolated = isolated;
     _effectiveTag = isolated ? _nextIsolatedTag(tag) : tag;
 
+    final T? Function() guardedCreator = isolated
+        ? () {
+            final T? candidate = createCandidate();
+            if (candidate == null) {
+              throw StateError(
+                '$ownerLabel has `isolated: true`, so `wire()` must be overridden '
+                'to return a non-null $T instance.',
+              );
+            }
+            return candidate;
+          }
+        : createCandidate;
+
     final ({T controller, bool ownsRef}) result = _container
         .bindWidgetController<T>(
           tag: _effectiveTag,
-          createCandidate: createCandidate,
+          createCandidate: guardedCreator,
           alwaysCreates: alwaysCreates,
         );
 
@@ -232,12 +244,33 @@ final class WireWidgetBinding<T extends WireController> {
     required VoidCallback onNeedsRebuild,
     required bool Function() isMounted,
   }) {
-    final T? latest = _container.peekInstance<T>(tag: _effectiveTag);
-    if (latest != null && !identical(latest, _ownedInstance)) {
-      // 旧实例已被外部强替换，清除原所有权标记，防止卸载时误删新实例。
+    final WireEntry<Object?>? entry = _container.peekEntry<T>(
+      tag: _effectiveTag,
+    );
+    final T? latest = entry != null && entry.hasInstance
+        ? entry.instance as T
+        : null;
+
+    if (!identical(latest, _ownedInstance)) {
+      // 只要最新实例与原自有实例不再相同（含被替换为未实例化懒工厂），立即清零原所有权。
       _ownsRef = false;
       _ownedInstance = null;
     }
+
+    if (entry != null &&
+        !entry.hasInstance &&
+        (entry.kind == WireEntryKind.lazyAsyncSingleton ||
+            entry.kind == WireEntryKind.factoryParam)) {
+      WireLogger.warning(
+        WireLogCategory.widget,
+        '$ownerLabel skipped auto-rebuild because replacement entry is '
+        'uninstantiated ${entry.kind.name} and cannot be resolved synchronously.',
+        type: T,
+        tag: _effectiveTag,
+      );
+      return;
+    }
+
     _controller = latest;
 
     if (!isMounted()) {

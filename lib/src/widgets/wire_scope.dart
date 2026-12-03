@@ -1,9 +1,11 @@
 import 'package:flutter/widgets.dart';
 
 import '../core/wire_controller.dart';
+import '../di/wire_container.dart';
 import '../di/wire_not_found_exception.dart';
 import '../log/wire_log_category.dart';
 import '../log/wire_logger.dart';
+import 'wire_container_scope.dart';
 import 'wire_widget_binding.dart';
 
 /// 内部 [InheritedWidget]，将 [WireScope] 当前绑定的控制器暴露给子树以支持
@@ -31,13 +33,14 @@ final class _WireScopeInherited<T extends WireController>
 /// 允许包裹任意 Flutter 组件（包括 `StatelessWidget`、`StatefulWidget`、
 /// `SignalStatefulWidget` 或第三方组件）。泛型 [T] 严格约束为 [WireController]。
 ///
-/// 自动支持 `WireContainerScope`、[isolated] 独立实例隔离、`force: true` 强替换自动刷新、
-/// 路由转场重叠期引用计数防误删，并通过 [WireScope.of] / [WireScope.maybeOf] 向子树提供
-/// O(1) 控制器查找。
+/// 自动支持 `WireContainerScope`（含动态切换容器自动重绑）、[isolated] 独立实例隔离、
+/// `force: true` 强替换自动刷新、路由转场重叠期引用计数防误删，并通过 [WireScope.of] /
+/// [WireScope.maybeOf] 向子树（包括 [builder] 回调内部）提供 O(1) 控制器查找。
 ///
-/// Supports `WireContainerScope`, [isolated] per-mount isolation, automatic
-/// rebuild on `force: true` swaps, reference-counted transitions, and O(1)
-/// descendant lookup via [WireScope.of] / [WireScope.maybeOf].
+/// Supports `WireContainerScope` (including dynamic container switching),
+/// [isolated] per-mount isolation, automatic rebuild on `force: true` swaps,
+/// reference-counted transitions, and O(1) descendant lookup via
+/// [WireScope.of] / [WireScope.maybeOf] (including inside [builder]).
 class WireScope<T extends WireController> extends StatefulWidget {
   /// 创建一个控制器作用域包裹组件。
   ///
@@ -103,8 +106,15 @@ class WireScope<T extends WireController> extends StatefulWidget {
   /// if no matching ancestor [WireScope] exists.
   ///
   /// - [context]：当前构建上下文。 / Descendant build context.
-  static T of<T extends WireController>(BuildContext context) {
-    final T? found = maybeOf<T>(context);
+  /// - [listen]：为 `true`（默认）时订阅控制器变更；为 `false` 时仅一次性读取，
+  ///   适合在 `initState` 或事件回调中安全调用。 / Whether to register an
+  ///   inherited dependency (defaults to `true`); pass `false` in `initState`
+  ///   or event callbacks.
+  static T of<T extends WireController>(
+    BuildContext context, {
+    bool listen = true,
+  }) {
+    final T? found = maybeOf<T>(context, listen: listen);
     if (found == null) {
       throw WireNotFoundException(type: T);
     }
@@ -117,10 +127,16 @@ class WireScope<T extends WireController> extends StatefulWidget {
   /// returning `null` if none is found.
   ///
   /// - [context]：当前构建上下文。 / Descendant build context.
-  static T? maybeOf<T extends WireController>(BuildContext context) {
-    return context
-        .dependOnInheritedWidgetOfExactType<_WireScopeInherited<T>>()
-        ?.controller;
+  /// - [listen]：是否订阅控制器变更（默认 `true`）。 / Whether to subscribe to
+  ///   controller updates (defaults to `true`).
+  static T? maybeOf<T extends WireController>(
+    BuildContext context, {
+    bool listen = true,
+  }) {
+    final _WireScopeInherited<T>? inherited = listen
+        ? context.dependOnInheritedWidgetOfExactType<_WireScopeInherited<T>>()
+        : context.getInheritedWidgetOfExactType<_WireScopeInherited<T>>();
+    return inherited?.controller;
   }
 
   @override
@@ -130,7 +146,8 @@ class WireScope<T extends WireController> extends StatefulWidget {
 /// [WireScope] 对应的私有状态类，按 Flutter 标准与组件定义在同一文件中。
 ///
 /// Private [State] class backing [WireScope], managing controller registration,
-/// dynamic tag switching, `force: true` auto-refresh, and automatic disposal.
+/// dynamic tag switching, container switching, `force: true` auto-refresh, and
+/// automatic disposal.
 final class _WireScopeState<T extends WireController>
     extends State<WireScope<T>> {
   /// 统一视图控制器绑定引擎。
@@ -144,6 +161,25 @@ final class _WireScopeState<T extends WireController>
   void initState() {
     super.initState();
     _bindController(widget);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final WireContainer nextContainer = WireContainerScope.of(
+      context,
+      listen: true,
+    );
+    if (!identical(nextContainer, _binding.container)) {
+      WireLogger.debug(
+        WireLogCategory.widget,
+        'WireScope detected WireContainerScope change; rebinding controller.',
+        type: T,
+        tag: widget.tag,
+      );
+      _binding.unbind();
+      _bindController(widget);
+    }
   }
 
   @override
@@ -173,10 +209,15 @@ final class _WireScopeState<T extends WireController>
     final T active = _binding.resolveActive();
     final Widget Function(BuildContext context, T controller)? builder =
         widget.builder;
-    final Widget content = builder != null
-        ? builder(context, active)
-        : widget.child!;
-    return _WireScopeInherited<T>(controller: active, child: content);
+    return _WireScopeInherited<T>(
+      controller: active,
+      child: builder != null
+          ? Builder(
+              builder: (BuildContext innerContext) =>
+                  builder(innerContext, active),
+            )
+          : widget.child!,
+    );
   }
 
   /// 创建并绑定控制器到目标容器，并订阅强替换自动重建通知。

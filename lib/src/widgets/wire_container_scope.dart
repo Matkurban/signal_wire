@@ -42,8 +42,12 @@ class WireContainerScope extends InheritedWidget {
   /// [Wire.instance] if no [WireContainerScope] is present.
   ///
   /// - [context]：当前构建上下文。 / Build context used for lookup.
-  static WireContainer of(BuildContext context) {
-    return maybeOf(context) ?? Wire.instance;
+  /// - [listen]：为 `true`（默认）时建立 `InheritedWidget` 依赖订阅；为 `false` 时
+  ///   仅一次性读取，适合在 `initState` 或事件回调中安全调用。 / When `true`
+  ///   (default), registers an inherited dependency; when `false`, performs a
+  ///   one-shot lookup safe in `initState` and callbacks.
+  static WireContainer of(BuildContext context, {bool listen = true}) {
+    return maybeOf(context, listen: listen) ?? Wire.instance;
   }
 
   /// 向上查找最近的 [WireContainer]；若未包裹 [WireContainerScope] 则返回 `null`。
@@ -51,9 +55,16 @@ class WireContainerScope extends InheritedWidget {
   /// Returns the nearest ancestor [WireContainer], or `null` if none exists.
   ///
   /// - [context]：当前构建上下文。 / Build context used for lookup.
-  static WireContainer? maybeOf(BuildContext context) {
+  /// - [listen]：是否订阅容器变更（默认 `true`）。 / Whether to subscribe to
+  ///   container updates (defaults to `true`).
+  static WireContainer? maybeOf(BuildContext context, {bool listen = true}) {
+    if (listen) {
+      return context
+          .dependOnInheritedWidgetOfExactType<WireContainerScope>()
+          ?.container;
+    }
     return context
-        .dependOnInheritedWidgetOfExactType<WireContainerScope>()
+        .getInheritedWidgetOfExactType<WireContainerScope>()
         ?.container;
   }
 

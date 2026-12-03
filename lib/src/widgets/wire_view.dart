@@ -64,13 +64,14 @@ abstract class WireView<T extends WireController> extends Widget {
   ///
   /// 在 [build] 执行期间访问时，无论使用默认容器、`WireContainerScope` 还是
   /// `isolated: true`，均能精准命中当前元素绑定的控制器实例。
-  /// 当 `isolated: true` 且在 [build] 之外直接访问此 getter 时，将抛出 [StateError]
-  /// 引导在 [build] 顶部捕获 `final ctrl = controller;` 或使用 [controllerOf]。
+  /// 当 `isolated: true` 或同一个 `const` 视图同时挂载在多个不同容器中且在
+  /// [build] 之外直接访问此 getter 时，将抛出 [StateError] 引导在 [build] 顶部
+  /// 捕获 `final ctrl = controller;` 或使用 [controllerOf]。
   ///
   /// Inside [build], always resolves the exact bound controller across default
   /// containers, `WireContainerScope`, and `isolated: true`. Outside [build],
-  /// throws [StateError] when `isolated` is `true` (capture `final ctrl = controller;`
-  /// in [build] or call [controllerOf] instead).
+  /// throws [StateError] when `isolated` is `true` or when the same `const`
+  /// widget instance is mounted across multiple different containers.
   T get controller {
     final WireViewElement<T>? activeElement = WireViewElement.activeElementFor(
       this,
@@ -85,11 +86,10 @@ abstract class WireView<T extends WireController> extends Widget {
         'or call `controllerOf(context)` instead.',
       );
     }
-    final WireViewElement<T>? scopedElement = WireViewElement.scopedElementFor(
-      this,
-    );
-    if (scopedElement != null) {
-      return scopedElement.activeController;
+    final WireViewElement<T>? mountedElement =
+        WireViewElement.mountedElementFor(this);
+    if (mountedElement != null) {
+      return mountedElement.activeController;
     }
     return Wire.find<T>(tag: tag);
   }
@@ -102,15 +102,21 @@ abstract class WireView<T extends WireController> extends Widget {
   ///
   /// - [context]：当前或其子树中的 [BuildContext]。 / Build context of this
   ///   view or any descendant widget.
-  T controllerOf(BuildContext context) {
-    final T? found = WireViewElement.controllerOfContext<T>(context);
+  /// - [listen]：为 `true`（默认）时订阅控制器替换通知；为 `false` 时仅一次性读取，
+  ///   适合在事件回调中安全调用。 / Whether to register an inherited dependency
+  ///   (defaults to `true`); pass `false` inside event callbacks.
+  T controllerOf(BuildContext context, {bool listen = true}) {
+    final T? found = WireViewElement.controllerOfContext<T>(
+      context,
+      listen: listen,
+    );
     if (found != null) {
       return found;
     }
     if (isolated) {
       throw WireNotFoundException(type: T, tag: tag);
     }
-    return WireContainerScope.of(context).find<T>(tag: tag);
+    return WireContainerScope.of(context, listen: listen).find<T>(tag: tag);
   }
 
   /// 构建当前视图的用户界面。

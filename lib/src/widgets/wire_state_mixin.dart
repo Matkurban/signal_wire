@@ -1,8 +1,10 @@
 import 'package:flutter/widgets.dart';
 
 import '../core/wire_controller.dart';
+import '../di/wire_container.dart';
 import '../log/wire_log_category.dart';
 import '../log/wire_logger.dart';
+import 'wire_container_scope.dart';
 import 'wire_widget_binding.dart';
 
 /// 模式 B：面向 [StatefulWidget] 的控制器生命周期混入。
@@ -13,14 +15,14 @@ import 'wire_widget_binding.dart';
 /// `TickerProviderStateMixin`、`AutomaticKeepAliveClientMixin` 或配合
 /// `SignalStatefulWidget` 使用）。泛型 [T] 严格约束为 [WireController]。
 ///
-/// 自动支持 `WireContainerScope`、动态 [tag] 切换、[isolated] 多实例隔离、
-/// 路由转场重叠期引用计数防误删以及 `force: true` 强替换自动刷新。
+/// 自动支持 `WireContainerScope`（含动态切换容器自动重绑）、动态 [tag] 切换、
+/// [isolated] 多实例隔离、路由转场重叠期引用计数防误删以及 `force: true` 强替换自动刷新。
 ///
 /// Designed for [StatefulWidget] pages that also mix in `SignalsMixin`,
 /// `TickerProviderStateMixin`, `AutomaticKeepAliveClientMixin`, or extend
-/// `SignalStatefulWidget`. Supports `WireContainerScope`, dynamic [tag]
-/// switching, [isolated] mode, reference-counted transitions, and automatic
-/// rebuild on `force: true` replacement.
+/// `SignalStatefulWidget`. Supports `WireContainerScope` (including dynamic
+/// container switching), dynamic [tag] switching, [isolated] mode,
+/// reference-counted transitions, and automatic rebuild on `force: true`.
 mixin WireStateMixin<W extends StatefulWidget, T extends WireController>
     on State<W> {
   /// 统一视图控制器绑定引擎。
@@ -59,6 +61,25 @@ mixin WireStateMixin<W extends StatefulWidget, T extends WireController>
   void initState() {
     super.initState();
     _bindController();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final WireContainer nextContainer = WireContainerScope.of(
+      context,
+      listen: true,
+    );
+    if (!identical(nextContainer, _binding.container)) {
+      WireLogger.debug(
+        WireLogCategory.widget,
+        'WireStateMixin detected WireContainerScope change; rebinding controller.',
+        type: T,
+        tag: tag,
+      );
+      _binding.unbind();
+      _bindController();
+    }
   }
 
   @override

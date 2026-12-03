@@ -71,6 +71,12 @@ final class WireContainer {
   final Map<WireKey, Set<VoidCallback>> _replacementListeners =
       <WireKey, Set<VoidCallback>>{};
 
+  /// 跨异步任务等待有向图（`waiter -> {targets}`），用于检测独立发起的异步任务互等死锁。
+  ///
+  /// Directed wait-for graph (`waiter -> {targets}`) detecting cross-task
+  /// async deadlocks between independently started registrations.
+  final Map<WireKey, Set<WireKey>> _asyncWaitingOn = <WireKey, Set<WireKey>>{};
+
   /// 当前容器激活的运行环境名称。
   ///
   /// Currently configured runtime environment name, or `null` if unset.
@@ -500,15 +506,6 @@ final class WireContainer {
     final WireEntry<Object?>? existing = topScope.entries[key];
     final bool effectivePermanent = permanent ?? (instance is WireService);
 
-    if (instance is WireAsyncInitMixin) {
-      WireLogger.warning(
-        WireLogCategory.di,
-        'Instance mixes in WireAsyncInitMixin; use putAsync() or lazyPutAsync() so onInitAsync() is executed.',
-        type: T,
-        tag: tag,
-      );
-    }
-
     if (existing != null && existing.hasInstance) {
       final T existingInstance = existing.instance as T;
       if (identical(existingInstance, instance)) {
@@ -530,6 +527,15 @@ final class WireContainer {
         );
         return existingInstance;
       }
+    }
+
+    if (instance is WireAsyncInitMixin) {
+      WireLogger.warning(
+        WireLogCategory.di,
+        'Instance mixes in WireAsyncInitMixin; use putAsync() or lazyPutAsync() so onInitAsync() is executed.',
+        type: T,
+        tag: tag,
+      );
     }
 
     if (force) {
@@ -623,8 +629,24 @@ final class WireContainer {
       return existing.instance as T;
     }
 
-    final T created = builder();
-    return put<T>(created, tag: tag, permanent: permanent, dispose: dispose);
+    late final T created;
+    _pushSyncResolving(key);
+    try {
+      created = builder();
+    } finally {
+      _syncResolvingStack.removeLast();
+    }
+
+    final T active = put<T>(
+      created,
+      tag: tag,
+      permanent: permanent,
+      dispose: dispose,
+    );
+    if (!identical(active, created)) {
+      _cleanupFailedSyncInstance(created, _wrapDispose<T>(dispose), key);
+    }
+    return active;
   }
 
   /// 注册一个同步懒加载依赖工厂，仅在首次调用 [find] 时才实例化。
@@ -680,19 +702,20 @@ final class WireContainer {
       _cancelPendingTask(topScope, key);
     }
 
+    final bool effectivePermanent = permanent ?? (<T>[] is List<WireService>);
     topScope.entries[key] = WireEntry<Object?>(
       kind: WireEntryKind.lazySingleton,
       registrationOrder: ++_orderCounter,
       hasInstance: false,
       builder: () => builder(),
       explicitPermanent: permanent,
-      permanent: permanent ?? false,
+      permanent: effectivePermanent,
       fenix: fenix,
       disposeCallback: _wrapDispose<T>(dispose),
     );
     WireLogger.debug(
       WireLogCategory.di,
-      'Registered lazy factory (fenix=$fenix, permanent=${permanent ?? false}, force=$force).',
+      'Registered lazy factory (fenix=$fenix, permanent=$effectivePermanent, force=$force).',
       type: T,
       tag: tag,
     );
@@ -827,6 +850,8 @@ final class WireContainer {
       paramArity: 2,
       param1Type: P1,
       param2Type: P2,
+      acceptsParam1: (Object? v) => v is P1,
+      acceptsParam2: (Object? v) => v is P2,
       explicitPermanent: false,
       permanent: false,
       fenix: false,
@@ -899,6 +924,7 @@ final class WireContainer {
       paramBuilder: (Object? p1, Object? _) => builder(p1 as P),
       paramArity: 1,
       param1Type: P,
+      acceptsParam1: (Object? v) => v is P,
       explicitPermanent: false,
       permanent: false,
       fenix: false,
@@ -1022,7 +1048,9 @@ final class WireContainer {
     _assertNotDynamic<T>('tryFindParam');
     final WireKey key = WireKey(T, tag);
     final WireEntry<Object?>? entry = _lookupEntry(key);
-    if (entry == null || entry.kind != WireEntryKind.factoryParam) {
+    if (entry == null ||
+        entry.kind != WireEntryKind.factoryParam ||
+        entry.paramArity != 2) {
       return null;
     }
     return _invokeParamFactory<T, P1, P2>(
@@ -1078,7 +1106,9 @@ final class WireContainer {
     _assertNotDynamic<T>('tryFindParam1');
     final WireKey key = WireKey(T, tag);
     final WireEntry<Object?>? entry = _lookupEntry(key);
-    if (entry == null || entry.kind != WireEntryKind.factoryParam) {
+    if (entry == null ||
+        entry.kind != WireEntryKind.factoryParam ||
+        entry.paramArity != 1) {
       return null;
     }
     return _invokeParamFactory<T, P, void>(
@@ -1147,7 +1177,10 @@ final class WireContainer {
         type: T,
         tag: tag,
       );
-      return existingPending.future.then((Object? value) => value as T);
+      return _awaitPendingWithDeadlockCheck<Object?>(
+        key,
+        existingPending.future,
+      ).then((Object? value) => value as T);
     }
 
     if (force) {
@@ -1332,20 +1365,21 @@ final class WireContainer {
       _cancelPendingTask(topScope, key);
     }
 
+    final bool effectivePermanent = permanent ?? (<T>[] is List<WireService>);
     topScope.entries[key] = WireEntry<Object?>(
       kind: WireEntryKind.lazyAsyncSingleton,
       registrationOrder: ++_orderCounter,
       hasInstance: false,
       asyncBuilder: () => builder(),
       explicitPermanent: permanent,
-      permanent: permanent ?? false,
+      permanent: effectivePermanent,
       fenix: fenix,
       dependsOn: dependsOn,
       disposeCallback: _wrapDispose<T>(dispose),
     );
     WireLogger.debug(
       WireLogCategory.di,
-      'Registered lazy async factory (fenix=$fenix, permanent=${permanent ?? false}, force=$force).',
+      'Registered lazy async factory (fenix=$fenix, permanent=$effectivePermanent, force=$force).',
       type: T,
       tag: tag,
     );
@@ -1395,18 +1429,28 @@ final class WireContainer {
   Future<void> allReady({Duration? timeout}) {
     Future<void> waitLoop() async {
       while (true) {
-        final List<Future<Object?>> pending = <Future<Object?>>[];
+        final List<WirePendingTask> tasks = <WirePendingTask>[];
         for (final WireScopeLayer layer in _scopes) {
           for (final WirePendingTask task in layer.pendingAsync.values) {
             if (!task.cancelled) {
-              pending.add(task.future);
+              tasks.add(task);
             }
           }
         }
-        if (pending.isEmpty) {
+        if (tasks.isEmpty) {
           break;
         }
-        await Future.wait<Object?>(pending);
+        await Future.wait<void>(
+          tasks.map((WirePendingTask task) async {
+            try {
+              await task.future;
+            } catch (_) {
+              if (!task.cancelled) {
+                rethrow;
+              }
+            }
+          }),
+        );
       }
     }
 
@@ -2152,12 +2196,14 @@ final class WireContainer {
         '$key expects ${entry.paramArity} parameter(s), but was invoked with $expectedArity.',
       );
     }
-    if (entry.param1Type != P1 ||
-        (expectedArity == 2 && entry.param2Type != P2)) {
+    final bool p1Valid = entry.acceptsParam1?.call(param1) ?? true;
+    final bool p2Valid =
+        expectedArity < 2 || (entry.acceptsParam2?.call(param2) ?? true);
+    if (!p1Valid || !p2Valid) {
       throw ArgumentError(
         'Parameter type mismatch for $key: expected '
         '(${entry.param1Type}${expectedArity == 2 ? ', ${entry.param2Type}' : ''}), '
-        'got ($P1${expectedArity == 2 ? ', $P2' : ''}).',
+        'got (${param1.runtimeType}${expectedArity == 2 ? ', ${param2.runtimeType}' : ''}).',
       );
     }
 
@@ -2242,7 +2288,7 @@ final class WireContainer {
       final WirePendingTask? pending = layer.pendingAsync[key];
       if (pending != null && !pending.cancelled) {
         _checkAsyncCycle(key);
-        return pending.future;
+        return _awaitPendingWithDeadlockCheck<Object?>(key, pending.future);
       }
 
       final WireEntry<Object?>? entry = layer.entries[key];
@@ -2282,7 +2328,10 @@ final class WireContainer {
     final WirePendingTask? existingPending = layer.pendingAsync[key];
     if (existingPending != null && !existingPending.cancelled) {
       _checkAsyncCycle(key);
-      return existingPending.future;
+      return _awaitPendingWithDeadlockCheck<Object?>(
+        key,
+        existingPending.future,
+      );
     }
 
     final Future<Object?> Function()? asyncBuilder = entry.asyncBuilder;
@@ -2393,7 +2442,7 @@ final class WireContainer {
         final WirePendingTask? pending = layer.pendingAsync[key];
         if (pending != null && !pending.cancelled) {
           _checkAsyncCycle(key);
-          await pending.future;
+          await _awaitPendingWithDeadlockCheck<Object?>(key, pending.future);
           return;
         }
 
@@ -2423,13 +2472,86 @@ final class WireContainer {
     return future;
   }
 
-  /// 等待 `dependsOn` 声明的前置依赖全部就绪。
+  /// 在跨任务等待图 `_asyncWaitingOn` 中校验环路后等待挂起异步任务，防止独立异步任务互等死锁。
   ///
-  /// Awaits all prerequisite dependency types declared in `dependsOn`.
-  Future<void> _waitForDependencies(List<Type> dependsOn) async {
-    for (final Type depType in dependsOn) {
-      await _isReadyByKey(WireKey(depType, null));
+  /// Awaits [future] for [targetKey] while recording a wait edge in
+  /// `_asyncWaitingOn` and detecting cross-task deadlocks via DFS.
+  Future<R> _awaitPendingWithDeadlockCheck<R>(
+    WireKey targetKey,
+    Future<R> future,
+  ) async {
+    final List<WireKey> chain =
+        (Zone.current[_asyncResolvingZoneKey] as List<WireKey>?) ??
+        const <WireKey>[];
+    final WireKey? waiter = chain.isNotEmpty ? chain.last : null;
+    if (waiter == null) {
+      return future;
     }
+
+    final List<WireKey>? cyclePath = _findAsyncWaitPath(targetKey, waiter);
+    if (cyclePath != null) {
+      final List<String> formatted = <String>[
+        waiter.toString(),
+        ...cyclePath.map((WireKey k) => k.toString()),
+      ];
+      throw WireCircularDependencyException(dependencyChain: formatted);
+    }
+
+    final Set<WireKey> edges = _asyncWaitingOn.putIfAbsent(
+      waiter,
+      () => <WireKey>{},
+    );
+    edges.add(targetKey);
+    try {
+      return await future;
+    } finally {
+      final Set<WireKey>? waiterEdges = _asyncWaitingOn[waiter];
+      if (waiterEdges != null) {
+        waiterEdges.remove(targetKey);
+        if (waiterEdges.isEmpty) {
+          _asyncWaitingOn.remove(waiter);
+        }
+      }
+    }
+  }
+
+  /// 使用深度优先搜索（DFS）检查从 [start] 出发沿 `_asyncWaitingOn` 是否可达 [goal]。
+  ///
+  /// Uses DFS on `_asyncWaitingOn` to find a path from [start] to [goal].
+  List<WireKey>? _findAsyncWaitPath(WireKey start, WireKey goal) {
+    final Set<WireKey> visited = <WireKey>{};
+    final List<WireKey> path = <WireKey>[];
+
+    bool dfs(WireKey current) {
+      if (!visited.add(current)) {
+        return false;
+      }
+      path.add(current);
+      if (current == goal) {
+        return true;
+      }
+      final Set<WireKey>? nextNodes = _asyncWaitingOn[current];
+      if (nextNodes != null) {
+        for (final WireKey next in nextNodes) {
+          if (dfs(next)) {
+            return true;
+          }
+        }
+      }
+      path.removeLast();
+      return false;
+    }
+
+    return dfs(start) ? path : null;
+  }
+
+  /// 并行等待 `dependsOn` 声明的前置依赖全部就绪。
+  ///
+  /// Concurrently awaits all prerequisite dependency types in `dependsOn`.
+  Future<void> _waitForDependencies(List<Type> dependsOn) async {
+    await Future.wait<void>(
+      dependsOn.map((Type depType) => _isReadyByKey(WireKey(depType, null))),
+    );
   }
 
   /// 校验异步注册任务是否仍处于活跃有效状态，已取消时抛出 [StateError]。
