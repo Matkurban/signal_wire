@@ -2240,9 +2240,10 @@ final class WireContainer {
     _syncResolvingStack.add(key);
   }
 
-  /// 检查当前异步解析 [Zone] 中是否已包含 [key]，若成环则抛出 [WireCircularDependencyException]。
+  /// 检查当前异步解析 [Zone] 链及统一异步等待图 `_asyncWaitingOn` 中是否存在涉及 [key] 的环路。
   ///
-  /// Checks the current async resolution [Zone] for a cycle involving [key].
+  /// Checks both the current async resolution [Zone] chain and the unified
+  /// `_asyncWaitingOn` wait-for graph for a cycle involving [key].
   void _checkAsyncCycle(WireKey key) {
     final List<WireKey> chain =
         (Zone.current[_asyncResolvingZoneKey] as List<WireKey>?) ??
@@ -2255,12 +2256,24 @@ final class WireContainer {
       ];
       throw WireCircularDependencyException(dependencyChain: formatted);
     }
+    if (chain.isNotEmpty) {
+      final WireKey parent = chain.last;
+      final List<WireKey>? cyclePath = _findAsyncWaitPath(key, parent);
+      if (cyclePath != null) {
+        final List<String> formatted = <String>[
+          parent.toString(),
+          ...cyclePath.map((WireKey k) => k.toString()),
+        ];
+        throw WireCircularDependencyException(dependencyChain: formatted);
+      }
+    }
   }
 
-  /// 在携带 [key] 的异步解析 [Zone] 中执行 [action]，用于跨 `await` 追踪循环依赖。
+  /// 在携带 [key] 的异步解析 [Zone] 中执行 [action]，并在嵌套解析时记录 `parent -> key` 等待边。
   ///
   /// Executes [action] inside a child [Zone] recording [key] in the async
-  /// resolution chain.
+  /// resolution chain, and records a `parent -> key` wait edge in
+  /// `_asyncWaitingOn` when nested inside another async resolution Zone.
   Future<R> _runInAsyncResolvingZone<R>(
     WireKey key,
     Future<R> Function() action,
@@ -2269,14 +2282,30 @@ final class WireContainer {
     final List<WireKey> current =
         (Zone.current[_asyncResolvingZoneKey] as List<WireKey>?) ??
         const <WireKey>[];
+    final WireKey? parent = current.isNotEmpty ? current.last : null;
+    if (parent != null) {
+      _addAsyncWaitEdge(parent, key);
+    }
+
     final List<WireKey> next = List<WireKey>.unmodifiable(<WireKey>[
       ...current,
       key,
     ]);
-    return runZoned<Future<R>>(
-      action,
-      zoneValues: <Object, Object>{_asyncResolvingZoneKey: next},
-    );
+    try {
+      final Future<R> result = runZoned<Future<R>>(
+        action,
+        zoneValues: <Object, Object>{_asyncResolvingZoneKey: next},
+      );
+      if (parent != null) {
+        return result.whenComplete(() => _removeAsyncWaitEdge(parent, key));
+      }
+      return result;
+    } catch (_) {
+      if (parent != null) {
+        _removeAsyncWaitEdge(parent, key);
+      }
+      rethrow;
+    }
   }
 
   /// 异步解析指定 [key] 的依赖实例。
@@ -2497,21 +2526,32 @@ final class WireContainer {
       throw WireCircularDependencyException(dependencyChain: formatted);
     }
 
-    final Set<WireKey> edges = _asyncWaitingOn.putIfAbsent(
-      waiter,
-      () => <WireKey>{},
-    );
-    edges.add(targetKey);
+    _addAsyncWaitEdge(waiter, targetKey);
     try {
       return await future;
     } finally {
-      final Set<WireKey>? waiterEdges = _asyncWaitingOn[waiter];
-      if (waiterEdges != null) {
-        waiterEdges.remove(targetKey);
-        if (waiterEdges.isEmpty) {
-          _asyncWaitingOn.remove(waiter);
-        }
-      }
+      _removeAsyncWaitEdge(waiter, targetKey);
+    }
+  }
+
+  /// 向异步等待有向图 `_asyncWaitingOn` 添加有向边 `waiter -> target`。
+  ///
+  /// Adds a directed edge `waiter -> target` to `_asyncWaitingOn`.
+  void _addAsyncWaitEdge(WireKey waiter, WireKey target) {
+    _asyncWaitingOn.putIfAbsent(waiter, () => <WireKey>{}).add(target);
+  }
+
+  /// 从异步等待有向图 `_asyncWaitingOn` 移除有向边 `waiter -> target`。
+  ///
+  /// Removes the directed edge `waiter -> target` from `_asyncWaitingOn`.
+  void _removeAsyncWaitEdge(WireKey waiter, WireKey target) {
+    final Set<WireKey>? waiterEdges = _asyncWaitingOn[waiter];
+    if (waiterEdges == null) {
+      return;
+    }
+    waiterEdges.remove(target);
+    if (waiterEdges.isEmpty) {
+      _asyncWaitingOn.remove(waiter);
     }
   }
 

@@ -160,6 +160,42 @@ void main() {
       },
     );
 
+    test('独立发起的 putAsync<A> 与 putAsync<B> 经由未启动的 lazyPutAsync<C> 形成混合环路时立即抛出循环依赖异常而不死锁', () async {
+      final Completer<void> bothStarted = Completer<void>();
+      int startedCount = 0;
+
+      Future<void> markStarted() {
+        startedCount++;
+        if (startedCount == 2) {
+          bothStarted.complete();
+        }
+        return bothStarted.future;
+      }
+
+      // C 为尚未启动的 lazyPutAsync，将在被 B 触发后反向等待 A。
+      Wire.lazyPutAsync<PlainDependency>(() async {
+        await Wire.findAsync<CycleNodeA>();
+        return const PlainDependency('c');
+      });
+
+      final Future<CycleNodeA> taskA = Wire.putAsync<CycleNodeA>(() async {
+        await markStarted();
+        final CycleNodeB b = await Wire.findAsync<CycleNodeB>();
+        return CycleNodeA(b);
+      });
+
+      final Future<CycleNodeB> taskB = Wire.putAsync<CycleNodeB>(() async {
+        await markStarted();
+        await Wire.findAsync<PlainDependency>();
+        return const CycleNodeB(null);
+      });
+
+      await expectLater(
+        Future.wait<Object?>(<Future<Object?>>[taskA, taskB]),
+        throwsA(isA<WireCircularDependencyException>()),
+      );
+    });
+
     test('allReady() 在进行中任务被 force: true 替换取消时忽略取消错误并继续等待新任务完成', () async {
       final Completer<PlainDependency> firstCompleter =
           Completer<PlainDependency>();
