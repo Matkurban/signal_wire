@@ -46,14 +46,14 @@ abstract final class WireDeskRouter {
             Widget child,
           ) => WireDeskShell(shell: shell, child: child),
           branches: <AdaptiveBranch>[
-            // Branch 1: 任务看板与递归隔离详情
+            // Branch 1: 任务看板与同级详情页切换（含页内并排 isolated 卡片）
             AdaptiveBranch(
               placeholder: (BuildContext context) => const PanePlaceholder(
                 icon: Icons.task_alt_outlined,
                 title: 'Select a Task',
                 subtitle:
-                    'Open a task to inspect isolated: true WireView panes and '
-                    'recursively push related subtasks.',
+                    'Open a task to inspect sibling right-pane switching and '
+                    'side-by-side isolated: true WireView checklist cards.',
               ),
               routes: <AdaptiveRoute>[
                 AdaptiveRoute(

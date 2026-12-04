@@ -14,11 +14,11 @@ import 'package:signal_wire_example/services/metrics_feed_service.dart';
 import 'package:signal_wire_example/services/session_inbox_service.dart';
 
 /// WireDesk 示例应用端到端组件测试，覆盖窄屏与宽屏双栏自适应布局下的全部
-/// `signal_wire` v1.1.0 特性与 `xue_hua_adaptive_sliding_layout` 路由协同。
+/// `signal_wire` v1.1.0 特性与 `xue_hua_adaptive_sliding_layout` 主从双栏同级切换。
 ///
 /// End-to-end widget tests for WireDesk covering both compact (`420x900`) and
 /// expanded 2-column (`1280x800`) layouts across all `signal_wire` v1.1.0
-/// features and `xue_hua_adaptive_sliding_layout` navigation flows.
+/// features and sibling right-pane switching.
 void main() {
   setUp(() async {
     AnalyticsSummaryService.resetCounter();
@@ -41,7 +41,7 @@ void main() {
     });
   }
 
-  testWidgets('启动编排与窄屏 (420x900)：Branch 1 任务看板、模板工厂与递归 isolated 详情页', (
+  testWidgets('启动编排与窄屏 (420x900)：底部 NavigationBar、任务看板工厂与详情返回', (
     WidgetTester tester,
   ) async {
     await setViewportSize(tester, const Size(420, 900));
@@ -84,65 +84,99 @@ void main() {
     expect(find.byKey(const Key('task_item_T-101')), findsOneWidget);
     expect(find.byKey(const Key('task_item_T-102')), findsNothing);
 
-    // 取消筛选并打开 T-101 详情页（isolated: true）。
+    // 取消筛选并打开 T-101 详情页，随后通过返回按钮回到列表。
     await tester.tap(find.byKey(const Key('chip_task_filter_Core')));
     await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.byKey(const Key('task_item_T-101')));
     await tester.tap(find.byKey(const Key('task_item_T-101')));
     await tester.pumpAndSettle();
-
     expect(find.text('Isolated Check Steps (T-101): 0'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('btn_detail_step_T-101')));
-    await tester.pumpAndSettle();
-    expect(find.text('Isolated Check Steps (T-101): 1'), findsOneWidget);
 
-    // 递归压入第二个同类型 TaskDetailPage (T-102)，验证互不串台。
-    await tester.ensureVisible(
-      find.byKey(const Key('btn_open_related_T-101_to_T-102')),
-    );
-    await tester.tap(find.byKey(const Key('btn_open_related_T-101_to_T-102')));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Isolated Check Steps (T-102): 0'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('btn_detail_step_T-102')));
-    await tester.tap(find.byKey(const Key('btn_detail_step_T-102')));
-    await tester.pumpAndSettle();
-    expect(find.text('Isolated Check Steps (T-102): 2'), findsOneWidget);
-
-    // 返回 T-101：验证 T-101 状态完好保留为 1。
-    await tester.tap(find.byKey(const Key('btn_pane_back')).last);
-    await tester.pumpAndSettle();
-    expect(find.text('Isolated Check Steps (T-101): 1'), findsOneWidget);
-
-    // 返回任务看板。
-    await tester.tap(find.byKey(const Key('btn_pane_back')).last);
+    await tester.tap(find.byKey(const Key('btn_pane_back')));
     await tester.pumpAndSettle();
     expect(find.text('WireDesk · Tasks'), findsOneWidget);
   });
 
+  testWidgets('宽屏双栏 (1280x800)：Branch 1 主从同级详情切换绝不叠两个详情页且双隔离卡片独立计数', (
+    WidgetTester tester,
+  ) async {
+    await setViewportSize(tester, const Size(1280, 800));
+
+    await tester.pumpWidget(const SignalWireExampleApp());
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('wire_desk_nav_rail')), findsOneWidget);
+
+    // 打开 T-101：左栏仍是 WireDesk · Tasks，右栏是 T-101。
+    await tester.ensureVisible(find.byKey(const Key('task_item_T-101')));
+    await tester.tap(find.byKey(const Key('task_item_T-101')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('WireDesk · Tasks'), findsOneWidget);
+    expect(find.byKey(const Key('detail_steps_T-101')), findsOneWidget);
+
+    // 验证页内两张无 tag 的 isolated: true 核验卡片独立递增互不干扰。
+    await tester.ensureVisible(
+      find.byKey(const Key('btn_isolated_card_inc_qa')),
+    );
+    await tester.tap(find.byKey(const Key('btn_isolated_card_inc_qa')));
+    await tester.tap(find.byKey(const Key('btn_isolated_card_inc_qa')));
+    await tester.tap(find.byKey(const Key('btn_isolated_card_inc_security')));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<Text>(find.byKey(const Key('isolated_card_count_qa'))).data,
+      'Approvals: 2',
+    );
+    expect(
+      tester
+          .widget<Text>(find.byKey(const Key('isolated_card_count_security')))
+          .data,
+      'Approvals: 1',
+    );
+
+    // 从左栏点击 T-102：左栏仍是 WireDesk · Tasks，右栏同级切换为 T-102（T-101 已卸载）。
+    await tester.ensureVisible(find.byKey(const Key('task_item_T-102')));
+    await tester.tap(find.byKey(const Key('task_item_T-102')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('WireDesk · Tasks'), findsOneWidget);
+    expect(find.byKey(const Key('detail_steps_T-102')), findsOneWidget);
+    expect(find.byKey(const Key('detail_steps_T-101')), findsNothing);
+
+    // 在 T-102 详情页点击关联任务 T-103：pushReplacementNamed 仅替换右栏，左栏仍为 Tasks。
+    await tester.ensureVisible(
+      find.byKey(const Key('btn_open_related_T-102_to_T-103')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('btn_open_related_T-102_to_T-103')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('WireDesk · Tasks'), findsOneWidget);
+    expect(find.byKey(const Key('detail_steps_T-103')), findsOneWidget);
+    expect(find.byKey(const Key('detail_steps_T-102')), findsNothing);
+  });
+
   testWidgets(
-    '宽屏双栏 (1280x800)：Branch 2 MultiWireScope、动态 tag 切换、Undo/Redo 与 onExit 守卫',
+    '宽屏双栏 (1280x800)：Branch 2 MultiWireScope、左栏切草稿触发 onExit、动态 tag 切换与 Undo/Redo',
     (WidgetTester tester) async {
       await setViewportSize(tester, const Size(1280, 800));
 
       await tester.pumpWidget(const SignalWireExampleApp());
       await tester.pumpAndSettle();
 
-      // 宽屏渲染左侧 NavigationRail。
-      expect(find.byKey(const Key('wire_desk_nav_rail')), findsOneWidget);
-
-      // 切换到 Drafts 分支。
       await tester.tap(find.text('Drafts'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('draft_summary_chip')), findsOneWidget);
 
-      // 点击 doc-arch 滑入第二栏编辑器。
+      // 打开 doc-arch 滑入第二栏编辑器。
       await tester.tap(find.byKey(const Key('draft_item_doc-arch')));
       await tester.pumpAndSettle();
+      expect(find.text('WireDesk · Drafts'), findsOneWidget);
       expect(find.textContaining('(doc-arch)'), findsOneWidget);
 
-      // 验证 SignalsMixin 局部步长与 TrackedSignal 评分。
+      // 验证 SignalsMixin 局部步长、TrackedSignal、Undo/Redo 与 Connect。
       await tester.tap(find.byKey(const Key('btn_toggle_local_step')));
       await tester.pumpAndSettle();
       expect(find.text('Local Step: 2'), findsOneWidget);
@@ -151,7 +185,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Rating: 6 (prev: 4, init: 4)'), findsOneWidget);
 
-      // 验证 ChangeStackSignal Append + Undo + Redo 与 Connect 协同事件。
       await tester.ensureVisible(find.byKey(const Key('btn_draft_append')));
       await tester.tap(find.byKey(const Key('btn_draft_append')));
       await tester.pumpAndSettle();
@@ -169,35 +202,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Peer #1 reviewed doc-arch'), findsWidgets);
 
-      // 同页动态切换 tag (doc-arch -> doc-api)：旧控制器销毁，局部步长保留为 2。
-      await tester.tap(find.byKey(const Key('chip_switch_draft_doc-api')));
+      // doc-arch 处于未保存状态时，从左栏点击 doc-api 必须触发 Unsaved Draft Changes 弹窗。
+      await tester.tap(find.byKey(const Key('draft_item_doc-api')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dialog_unsaved_draft')), findsOneWidget);
+
+      // 点击 Stay 保持在 doc-arch。
+      await tester.tap(find.byKey(const Key('btn_stay_draft')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('(doc-arch)'), findsOneWidget);
+
+      // 再次点击左栏 doc-api 并点 Discard & Leave：左栏保留 Drafts，右栏切换为 doc-api。
+      await tester.tap(find.byKey(const Key('draft_item_doc-api')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('btn_discard_draft')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('WireDesk · Drafts'), findsOneWidget);
       expect(find.textContaining('(doc-api)'), findsOneWidget);
       expect(
         Wire.isRegistered<DraftEditorController>(tag: 'doc-arch'),
         isFalse,
       );
       expect(Wire.isRegistered<DraftEditorController>(tag: 'doc-api'), isTrue);
-      expect(find.text('Local Step: 2'), findsOneWidget);
 
-      // 制造未保存变更后尝试返回，验证 AdaptiveRoute.onExit 弹窗拦截与放行。
-      await tester.ensureVisible(find.byKey(const Key('btn_draft_append')));
-      await tester.tap(find.byKey(const Key('btn_draft_append')));
+      // 同页动态切换 tag (doc-api -> doc-ops)：验证 WireStateMixin.didUpdateWidget 重绑。
+      await tester.tap(find.byKey(const Key('chip_switch_draft_doc-ops')));
       await tester.pumpAndSettle();
+      expect(find.textContaining('(doc-ops)'), findsOneWidget);
+      expect(Wire.isRegistered<DraftEditorController>(tag: 'doc-api'), isFalse);
+      expect(Wire.isRegistered<DraftEditorController>(tag: 'doc-ops'), isTrue);
 
+      // 返回列表并验证 activeEditorDraftId 已清零。
       await tester.tap(find.byKey(const Key('btn_pane_back')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('dialog_unsaved_draft')), findsOneWidget);
-
-      // 点击 Stay 留在编辑器。
-      await tester.tap(find.byKey(const Key('btn_stay_draft')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('draft_editor_heading')), findsOneWidget);
-
-      // 再次点击返回并选择 Discard & Leave 成功退出，并验证 activeEditorDraftId 已清零。
-      await tester.tap(find.byKey(const Key('btn_pane_back')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('btn_discard_draft')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('draft_editor_heading')), findsNothing);
       expect(
@@ -208,7 +245,7 @@ void main() {
   );
 
   testWidgets(
-    '宽屏双栏 (1280x800)：Branch 3 WireScope 动态房间切换与零 Hack force: true 自动刷新',
+    '宽屏双栏 (1280x800)：Branch 3 左栏同级切换房间、WireScope 动态切换与零 Hack force: true 自动刷新',
     (WidgetTester tester) async {
       await setViewportSize(tester, const Size(1280, 800));
 
@@ -221,6 +258,7 @@ void main() {
       await tester.tap(find.byKey(const Key('room_item_alpha')));
       await tester.pumpAndSettle();
 
+      expect(find.text('WireDesk · Rooms'), findsOneWidget);
       final ProjectScopeController firstAlpha =
           Wire.find<ProjectScopeController>(tag: 'alpha');
       final int firstInstanceId = firstAlpha.instanceId;
@@ -248,12 +286,13 @@ void main() {
         findsOneWidget,
       );
 
-      // 动态切换到 beta 再切换到 release：
-      // 外部 force: true 接管的 alpha 不被 WireScope 误删，而 WireScope 托管的 beta 切走时自动销毁。
-      await tester.tap(find.byKey(const Key('chip_switch_room_beta')));
+      // 从左栏点击 beta 房间：左栏仍是 WireDesk · Rooms，右栏切换为 beta。
+      await tester.tap(find.byKey(const Key('room_item_beta')));
       await tester.pumpAndSettle();
+      expect(find.text('WireDesk · Rooms'), findsOneWidget);
       expect(Wire.isRegistered<ProjectScopeController>(tag: 'beta'), isTrue);
 
+      // 页内切换为 release：验证 WireScope 托管的 beta 切走时自动销毁。
       await tester.tap(find.byKey(const Key('chip_switch_room_release')));
       await tester.pumpAndSettle();
       expect(Wire.isRegistered<ProjectScopeController>(tag: 'beta'), isFalse);
@@ -262,7 +301,7 @@ void main() {
   );
 
   testWidgets(
-    '宽屏双栏 (1280x800)：Branch 4 栈式作用域遮蔽、fenix 重建、环路捕获、诊断面板与 WireContainerScope 沙箱',
+    '宽屏双栏 (1280x800)：Branch 4 栈式作用域遮蔽、fenix 重建、环路捕获、诊断面板与不叠加的 WireContainerScope 沙箱',
     (WidgetTester tester) async {
       await setViewportSize(tester, const Size(1280, 800));
 
@@ -338,10 +377,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('ops_debug_dump_text')), findsOneWidget);
 
-      // 5. 进入 /ops/sandbox 验证 WireContainerScope 动态切换独立容器。
+      // 5. 连续点击 Container Sandbox 两次：验证左栏仍为 Ops 且绝不叠加两个沙箱页。
+      await tester.tap(find.byKey(const Key('btn_open_sandbox')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('btn_open_sandbox')));
       await tester.pumpAndSettle();
 
+      expect(find.text('WireDesk · Ops & DI'), findsOneWidget);
+      expect(find.text('Multi-Container Sandbox'), findsOneWidget);
       expect(find.textContaining('Sandbox A'), findsOneWidget);
       expect(find.text('Isolated Count: 10'), findsOneWidget);
       expect(

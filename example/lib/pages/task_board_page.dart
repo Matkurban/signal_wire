@@ -219,15 +219,23 @@ class TaskBoardPage extends WireView<TaskBoardController> {
           const SizedBox(height: 12),
           SignalBuilder(
             builder: (BuildContext context) {
+              final AdaptiveRouter router = AdaptiveRouter.of(context);
+              final String currentLocation = router.location.value;
               final List<WorkTask> visible = ctrl.filteredTasks.value;
               return Column(
                 children: visible
                     .map((WorkTask task) {
+                      final String target = router.namedLocation(
+                        'taskDetail',
+                        pathParameters: <String, String>{'taskId': task.id},
+                      );
+                      final bool isSelected = currentLocation == target;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Card(
                           child: ListTile(
                             key: Key('task_item_${task.id}'),
+                            selected: isSelected,
                             leading: Checkbox(
                               key: Key('task_check_${task.id}'),
                               value: task.completed,
@@ -250,16 +258,13 @@ class TaskBoardPage extends WireView<TaskBoardController> {
                             ),
                             trailing: const Icon(Icons.chevron_right),
                             onTap: () {
-                              final AdaptiveRouter router = AdaptiveRouter.of(
-                                context,
-                              );
-                              router.pushNamed(
-                                router.namedLocation(
-                                  'taskDetail',
-                                  pathParameters: <String, String>{
-                                    'taskId': task.id,
-                                  },
-                                ),
+                              if (router.location.value == target) {
+                                return;
+                              }
+                              router.pushNamedAndRemoveUntil(
+                                target,
+                                (AdaptiveRouteMatch match) =>
+                                    match.matchedLocation == '/tasks',
                               );
                             },
                           ),

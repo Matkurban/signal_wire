@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:signal_wire/signal_wire.dart';
 import 'package:xue_hua_adaptive_sliding_layout/xue_hua_adaptive_sliding_layout.dart';
 
 import '../models/room_info.dart';
@@ -84,32 +85,51 @@ class RoomListPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          ...rooms.map((RoomInfo room) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Card(
-                child: ListTile(
-                  key: Key('room_item_${room.id}'),
-                  leading: CircleAvatar(
-                    backgroundColor: colors.primaryContainer,
-                    child: Text(room.id.substring(0, 1).toUpperCase()),
-                  ),
-                  title: Text(room.name),
-                  subtitle: Text('${room.topic} · tag="${room.id}"'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    final AdaptiveRouter router = AdaptiveRouter.of(context);
-                    router.pushNamed(
-                      router.namedLocation(
+          SignalBuilder(
+            builder: (BuildContext context) {
+              final AdaptiveRouter router = AdaptiveRouter.of(context);
+              final String currentLocation = router.location.value;
+              return Column(
+                children: rooms
+                    .map((RoomInfo room) {
+                      final String target = router.namedLocation(
                         'roomDetail',
                         pathParameters: <String, String>{'roomId': room.id},
-                      ),
-                    );
-                  },
-                ),
-              ),
-            );
-          }),
+                      );
+                      final bool isSelected = currentLocation == target;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Card(
+                          child: ListTile(
+                            key: Key('room_item_${room.id}'),
+                            selected: isSelected,
+                            leading: CircleAvatar(
+                              backgroundColor: colors.primaryContainer,
+                              child: Text(
+                                room.id.substring(0, 1).toUpperCase(),
+                              ),
+                            ),
+                            title: Text(room.name),
+                            subtitle: Text('${room.topic} · tag="${room.id}"'),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () {
+                              if (router.location.value == target) {
+                                return;
+                              }
+                              router.pushNamedAndRemoveUntil(
+                                target,
+                                (AdaptiveRouteMatch match) =>
+                                    match.matchedLocation == '/rooms',
+                              );
+                            },
+                          ),
+                        ),
+                      );
+                    })
+                    .toList(growable: false),
+              );
+            },
+          ),
         ],
       ),
     );

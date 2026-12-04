@@ -5,14 +5,16 @@ import 'package:xue_hua_adaptive_sliding_layout/xue_hua_adaptive_sliding_layout.
 import '../controllers/task_board_controller.dart';
 import '../controllers/task_detail_controller.dart';
 import '../models/work_task.dart';
+import '../widgets/isolated_check_card.dart';
 import '../widgets/pane_back_button.dart';
 
 /// 任务详情页（Branch 1 子路由，模式 A：`WireView<TaskDetailController>` + `isolated => true`）。
 ///
 /// Task detail page (Branch 1 child route, Mode A: `WireView` with
-/// `isolated => true`). Pushing related subtasks stacks multiple concurrent
-/// [TaskDetailPage] instances with completely isolated controllers that
-/// dispose individually as each pane is popped.
+/// `isolated => true`). Switching to a related task replaces the right-pane
+/// detail in place via `pushReplacementNamed` while keeping `TaskBoardPage` in
+/// the left pane; two side-by-side `IsolatedCheckCard` widgets demonstrate
+/// concurrent `isolated: true` `WireView` instances without `tag` collisions.
 class TaskDetailPage extends WireView<TaskDetailController> {
   /// 创建任务详情页。
   ///
@@ -103,22 +105,63 @@ class TaskDetailPage extends WireView<TaskDetailController> {
                     },
                   ),
                   const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                  FilledButton.icon(
+                    key: Key('btn_detail_step_$taskId'),
+                    onPressed: () {
+                      final TaskDetailController nonListening = controllerOf(
+                        context,
+                        listen: false,
+                      );
+                      nonListening.incrementSteps();
+                      nonListening.updateNote(
+                        'Updated $taskId at step ${nonListening.checkSteps.peek()}',
+                      );
+                    },
+                    icon: const Icon(Icons.check_circle_outline),
+                    label: const Text('Increment Isolated Step'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    'Side-by-Side Isolated WireView Cards (No Tag)',
+                    style: textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Two identical isolated: true WireView widgets mounted '
+                    'simultaneously with independent controllers and automatic '
+                    'disposal on pane switch.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      FilledButton.icon(
-                        key: Key('btn_detail_step_$taskId'),
-                        onPressed: () {
-                          final TaskDetailController nonListening =
-                              controllerOf(context, listen: false);
-                          nonListening.incrementSteps();
-                          nonListening.updateNote(
-                            'Updated $taskId at step ${nonListening.checkSteps.peek()}',
-                          );
-                        },
-                        icon: const Icon(Icons.check_circle_outline),
-                        label: const Text('Increment Isolated Step'),
+                      Expanded(
+                        child: IsolatedCheckCard(
+                          cardId: 'qa',
+                          title: 'QA Sign-off',
+                        ),
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: IsolatedCheckCard(
+                          cardId: 'security',
+                          title: 'Security Sign-off',
+                        ),
                       ),
                     ],
                   ),
@@ -134,15 +177,16 @@ class TaskDetailPage extends WireView<TaskDetailController> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    'Open Related Subtask (Recursive Push)',
+                    'Switch to Related Task (Sibling Replacement)',
                     style: textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Push another TaskDetailPage onto the sliding stack to '
-                    'verify each isolated controller keeps its own state.',
+                    'Replaces the right-pane detail via pushReplacementNamed '
+                    'so the left pane stays on TaskBoardPage while disposing '
+                    'the previous detail controller cleanly.',
                     style: textTheme.bodySmall?.copyWith(
                       color: colors.onSurfaceVariant,
                     ),
@@ -162,16 +206,18 @@ class TaskDetailPage extends WireView<TaskDetailController> {
                               final AdaptiveRouter router = AdaptiveRouter.of(
                                 context,
                               );
-                              router.pushNamed(
-                                router.namedLocation(
-                                  'taskDetail',
-                                  pathParameters: <String, String>{
-                                    'taskId': relatedId,
-                                  },
-                                ),
+                              final String target = router.namedLocation(
+                                'taskDetail',
+                                pathParameters: <String, String>{
+                                  'taskId': relatedId,
+                                },
                               );
+                              if (router.location.value == target) {
+                                return;
+                              }
+                              router.pushReplacementNamed(target);
                             },
-                            icon: const Icon(Icons.subdirectory_arrow_right),
+                            icon: const Icon(Icons.swap_horiz),
                             label: Text('Open $relatedId'),
                           );
                         })

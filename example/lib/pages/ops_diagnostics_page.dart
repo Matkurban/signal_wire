@@ -105,7 +105,14 @@ class _OpsDiagnosticsPageState extends State<OpsDiagnosticsPage> {
               key: const Key('btn_open_sandbox'),
               onPressed: () {
                 final AdaptiveRouter router = AdaptiveRouter.of(context);
-                router.pushNamed(router.namedLocation('opsSandbox'));
+                final String target = router.namedLocation('opsSandbox');
+                if (router.location.value == target) {
+                  return;
+                }
+                router.pushNamedAndRemoveUntil(
+                  target,
+                  (AdaptiveRouteMatch match) => match.matchedLocation == '/ops',
+                );
               },
               icon: const Icon(Icons.science_outlined),
               label: const Text('Container Sandbox'),

@@ -111,6 +111,8 @@ class _DraftListBody extends StatelessWidget {
           const SizedBox(height: 12),
           SignalBuilder(
             builder: (BuildContext context) {
+              final AdaptiveRouter router = AdaptiveRouter.of(context);
+              final String currentLocation = router.location.value;
               final List<DraftDocumentMeta> items = filter.filteredDrafts.value;
               final Set<String> dirtyIds =
                   summary?.dirtyDraftIds.value ?? const <String>{};
@@ -118,11 +120,17 @@ class _DraftListBody extends StatelessWidget {
                 children: items
                     .map((DraftDocumentMeta doc) {
                       final bool isDirty = dirtyIds.contains(doc.id);
+                      final String target = router.namedLocation(
+                        'draftEditor',
+                        pathParameters: <String, String>{'draftId': doc.id},
+                      );
+                      final bool isSelected = currentLocation == target;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Card(
                           child: ListTile(
                             key: Key('draft_item_${doc.id}'),
+                            selected: isSelected,
                             leading: Icon(
                               isDirty
                                   ? Icons.edit_document
@@ -135,17 +143,19 @@ class _DraftListBody extends StatelessWidget {
                               '${isDirty ? " · Unsaved" : ""}',
                             ),
                             trailing: const Icon(Icons.chevron_right),
-                            onTap: () {
-                              final AdaptiveRouter router = AdaptiveRouter.of(
-                                context,
-                              );
-                              router.pushNamed(
-                                router.namedLocation(
-                                  'draftEditor',
-                                  pathParameters: <String, String>{
-                                    'draftId': doc.id,
-                                  },
-                                ),
+                            onTap: () async {
+                              if (router.location.value == target) {
+                                return;
+                              }
+                              while (router.canPop()) {
+                                if (!await router.maybePop()) {
+                                  return;
+                                }
+                              }
+                              await router.pushNamedAndRemoveUntil(
+                                target,
+                                (AdaptiveRouteMatch match) =>
+                                    match.matchedLocation == '/drafts',
                               );
                             },
                           ),
