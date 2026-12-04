@@ -1,17 +1,25 @@
-# signal_wire_example
+# WireDesk · `signal_wire` v1.1.0 Example App
 
-Demonstrates how to use the signal_wire plugin.
+**WireDesk** is a production-style adaptive multi-column collaborative workspace demonstrating **100% of `signal_wire` v1.1.0** alongside declarative 1/2-column sliding navigation powered by [`xue_hua_adaptive_sliding_layout`](https://pub.dev/packages/xue_hua_adaptive_sliding_layout) — proving `signal_wire`'s zero-routing-intrusion design.
 
-## Getting Started
+## Architecture Overview
 
-This project is a starting point for a Flutter application.
+- **Adaptive Declarative Routing (`lib/router/`)**:
+  - `MaterialApp.router` + `AdaptiveRouter` + `AdaptiveShellRoute` with compact `NavigationBar` (`< 600px`) and medium/expanded `NavigationRail` + resizable 2-column sliding viewport (`>= 840px`).
+  - 4 business branches (`/tasks`, `/drafts`, `/rooms`, `/ops`) with nested detail routes sliding automatically into the second pane, plus `AdaptiveRoute.onExit` guarding unsaved drafts.
+- **Modular Bootstrap & Environment Filtering (`lib/modules/`, `lib/services/`)**:
+  - `WireDeskBootstrap.initialize()` configures `WireEnv.dev`, attaches `WorkspaceLogService` to `WireLogger`, installs `CoreSyncModule` (`Wire.installAll`) and `CoreAsyncModule` (`Wire.installAllAsync`), and awaits `Wire.allReady()` / `Wire.isReady<AuthService>()`.
+  - Demonstrates `WireService`, `WireAsyncInitMixin`, `dependsOn`, `putIfAbsent` + custom async `dispose` (`AuditStreamClient`), `Wire.factory`, `Wire.factoryParam`, `Wire.factoryParam1`, `Wire.lazyPut(fenix: true)`, `Wire.lazyPutAsync(fenix: true)`, and stacked `'session'` scope shadowing (`SessionModule`).
+- **Four Feature Branches (`lib/pages/`, `lib/controllers/`, `lib/widgets/`)**:
+  1. **Tasks (`/tasks` -> `:taskId`)**: Mode A `WireView<TaskBoardController>` + `WireReadyMixin` (`ListSignal`, `SetSignal`, `FutureSignal`, `Computed`, manually stoppable `Effect`, `factory` / `findParam`) and recursive `isolated: true` `TaskDetailPage` panes.
+  2. **Drafts (`/drafts` -> `:draftId`)**: Flat `MultiWireScope` + `WireScopeEntry` list and Mode B `WireStateMixin` + `SignalsMixin` editor (`TrackedSignal`, `ChangeStackSignal` Undo/Redo, `TimerSignal`, `StreamSignal`, `Connect`, dynamic `tag` switching, and `AdaptiveRoute.onExit` confirmation).
+  3. **Rooms (`/rooms` -> `:roomId`)**: Mode C `WireScope<ProjectScopeController>` (`MapSignal`, `QueueSignal`, `IterableSignal`, `LazySignal`, `ReadonlySignal`, `AsyncSignal`, `ComputedAsync`, `ComputedFrom`, `trackSignal`, `findParam1`) with zero-hack `Wire.put(..., force: true)` auto-refresh and direct `WireScope.of` inside `builder`.
+  4. **Ops & Sandbox (`/ops` -> `sandbox`)**: Stacked scope controls (`pushScopeAsync`, `popScopeAsync`, `pushScope`, `dropScopeAsync`, `popScopesTillAsync`), `fenix` lazy recreation lab, safe `WireCircularDependencyException` demo, `Wire.registeredEntries`, `Wire.debugDump()`, filterable `WireLogger` stream, and `WireContainerScope` dynamic multi-container switching (`Wire.createContainer`).
 
-A few resources to get you started if this is your first Flutter project:
+## Running & Testing
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+```bash
+cd example
+flutter test
+dart analyze
+```

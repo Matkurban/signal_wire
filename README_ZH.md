@@ -257,11 +257,12 @@ WireLogger.configure(
 
 ## 示例应用（WireDesk）
 
-完整的正式应用场景示例位于 [`example/lib/main.dart`](example/lib/main.dart)，演示了：
-- 全局常驻 `AuthService` 与接入 `WireLogger` 的实时日志流面板（`WorkspaceLogService`）
-- 模式 A（`WireView`）：任务看板（`ListSignal` + `SetSignal` + `FutureSignal` + `Computed` + `Effect`）
-- 模式 B（`SignalsMixin` + `WireStateMixin`）：追踪积分（`TrackedSignal`）与撤销/重做草稿编辑器（`ChangeStackSignal`）
-- 模式 C（`WireScope`）：多房间动态 `tag` 切换（`MapSignal` + `QueueSignal`）与界面零异常的 `Wire.put(..., force: true)` 强替换
+完整的生产级自适应多栏协作工作台示例位于 [`example/lib/main.dart`](example/lib/main.dart)，集成 [`xue_hua_adaptive_sliding_layout`](https://pub.dev/packages/xue_hua_adaptive_sliding_layout) 实现 1/2 栏声明式滑动路由（验证 `signal_wire` 零路由侵入），完整覆盖 `signal_wire` v1.1.0 全部特性：
+- **启动编排与模块化注册**：`WireEnv`、`WireModule`（`CoreSyncModule`、`CoreAsyncModule`、`SessionModule`）、`Wire.installAll` / `installAllAsync`、`dependsOn`、`WireAsyncInitMixin`、`allReady` / `isReady`、`putIfAbsent` 自定义异步 `dispose`、`factory` / `factoryParam` / `factoryParam1`
+- **Branch 1（`/tasks` -> `:taskId`）— 模式 A（`WireView` + `WireReadyMixin`）**：`ListSignal`、`SetSignal`、`FutureSignal`、`Computed`、可手动提前停止的 `Effect`，以及支持递归压栈互不串台的 `isolated: true` 任务详情页
+- **Branch 2（`/drafts` -> `:draftId`）— `MultiWireScope` + 模式 B（`WireStateMixin` + `SignalsMixin`）**：扁平化 `MultiWireScope` 列表 + 支持 `TrackedSignal`、`ChangeStackSignal`（Undo/Redo）、`TimerSignal`、`StreamSignal`、`Connect`、动态 `tag` 切换与 `AdaptiveRoute.onExit` 未保存拦截守卫的草稿编辑器
+- **Branch 3（`/rooms` -> `:roomId`）— 模式 C（`WireScope`）**：覆盖 `MapSignal`、`QueueSignal`、`IterableSignal`、`LazySignal`、`ReadonlySignal`、`AsyncSignal`、`ComputedAsync`、`ComputedFrom`、`trackSignal`，演示 `builder` 内直接调用 `WireScope.of` 与零 Hack `Wire.put(..., force: true)` 原生自动刷新
+- **Branch 4（`/ops` -> `sandbox`）— 运维诊断与独立多容器沙箱**：栈式作用域压栈/遮蔽/弹栈（`pushScopeAsync` / `popScopeAsync` / `dropScopeAsync` / `popScopesTillAsync`）、`lazyPut` / `lazyPutAsync` `fenix` 重建实验、`WireCircularDependencyException` 安全捕获、`registeredEntries` / `debugDump()`、可筛选 `WireLogger` 实时流，以及 `WireContainerScope` 动态切换独立容器（`Wire.createContainer`）
 
 ## 开源协议
 

@@ -1,147 +1,244 @@
 import 'package:signal_wire/signal_wire.dart';
 
+import '../models/quick_ticket_draft.dart';
+import '../models/task_template.dart';
 import '../models/work_task.dart';
+import '../services/audit_stream_client.dart';
 
-/// 页面 1（模式 A：`WireView`）对应的任务看板控制器。
+/// 任务看板控制器（模式 A：`WireView` + `WireReadyMixin`），完整演示 `onReady()`、
+/// `createListSignal`、`createSetSignal`、`createFutureSignal`、`createComputed`、
+/// 可提前手动停止的 `createEffect` 以及 `Wire.factory` / `Wire.findParam`。
 ///
-/// Controller for Page 1 (Mode A: `WireView`) managing a reactive task board.
-///
-/// 演示在单个控制器中组合使用 [createListSignal]、[createSetSignal]、
-/// [createFutureSignal]、[createComputed] 与 [createEffect]，
-/// 并在页面退出时由 `WireView` 自动回收全部资源。
+/// Task board controller (Mode A: `WireView` + [WireReadyMixin]) showcasing
+/// `onReady()`, `createListSignal`, `createSetSignal`, `createFutureSignal`,
+/// `createComputed`, manually stoppable `createEffect`, and `Wire.factory` /
+/// `Wire.findParam`.
 class TaskBoardController extends WireController with WireReadyMixin {
-  /// 全部任务列表信号。
+  /// 任务列表信号。
   ///
-  /// Reactive list of all tasks on the board.
+  /// Reactive list of workspace tasks.
   late final ListSignal<WorkTask> tasks;
 
-  /// 当前激活的标签筛选集合信号（空集合表示展示全部）。
+  /// 当前激活的分类筛选集合（空集合表示展示全部）。
   ///
-  /// Reactive set of active filter tags (empty means show all).
-  late final SetSignal<String> activeTags;
+  /// Active category filters; empty means all categories are visible.
+  late final SetSignal<String> selectedCategories;
 
-  /// 异步云端同步状态信号。
+  /// 模拟远端同步状态的异步信号。
   ///
-  /// Future signal representing the latest simulated remote sync status.
+  /// Future signal representing the latest remote board synchronization.
   late final FutureSignal<String> syncStatus;
 
-  /// 派生计算信号：按 [activeTags] 实时过滤后的任务列表。
+  /// 按选中分类过滤后的任务列表计算信号。
   ///
-  /// Computed list of tasks filtered by [activeTags].
-  late final FlutterComputed<List<WorkTask>> filteredTasks;
+  /// Filtered tasks matching [selectedCategories].
+  late final Computed<List<WorkTask>> filteredTasks;
 
-  /// 派生计算信号：已完成任务数量。
+  /// 完成进度文本摘要。
   ///
-  /// Computed count of completed tasks.
-  late final FlutterComputed<int> completedCount;
+  /// Human-readable completion progress summary.
+  late final Computed<String> progressLabel;
 
-  /// 最近一次副作用生成的进度摘要文本信号。
+  /// 首帧 `onReady()` 是否已触发。
   ///
-  /// Signal updated by an internal effect summarizing completion progress.
-  late final FlutterSignal<String> progressNote;
+  /// Whether `onReady()` has fired after the first rendered frame.
+  late final Signal<bool> firstFrameReady;
 
-  /// 自增任务序号。
+  /// 临时告警监听 `Effect` 当前是否处于开启状态。
   ///
-  /// Monotonic counter for newly added task IDs.
-  int _nextTaskNumber = 4;
+  /// Whether the toggleable temporary alert `Effect` is currently active.
+  late final Signal<bool> alertWatcherActive;
+
+  /// 临时告警监听累计触发次数。
+  ///
+  /// Number of times the temporary alert `Effect` has fired.
+  late final Signal<int> alertTriggerCount;
+
+  /// 常驻副作用统计的任务变更次数。
+  ///
+  /// Total mutations observed by the permanent board `Effect`.
+  late final Signal<int> mutationCount;
+
+  /// 最近一次通过模板生成的工单提示信息。
+  ///
+  /// Summary of the most recently created template ticket.
+  late final Signal<String?> lastCreatedTicketInfo;
+
+  /// 可手动提前停止的临时告警 `Effect` 清理函数。
+  ///
+  /// Manual stop callback for the temporary alert `Effect`.
+  EffectCleanup? _alertWatcherCleanup;
 
   @override
   void onInit() {
     super.onInit();
     tasks = createListSignal<WorkTask>(<WorkTask>[
       const WorkTask(
-        id: 'T-1',
-        title: 'Design WireLogger pipeline',
-        tag: 'API',
+        id: 'T-101',
+        title: 'Audit stacked DI scopes & shadowing',
+        category: 'Core',
+        priority: 'P0',
+        relatedTaskIds: <String>['T-102', 'T-104'],
       ),
       const WorkTask(
-        id: 'T-2',
-        title: 'Build TaskBoard WireView UI',
-        tag: 'UI',
+        id: 'T-102',
+        title: 'Build 2-column adaptive sliding shell',
+        category: 'UI',
+        priority: 'P1',
         completed: true,
+        relatedTaskIds: <String>['T-103', 'T-101'],
       ),
       const WorkTask(
-        id: 'T-3',
-        title: 'Write end-to-end widget tests',
-        tag: 'Test',
+        id: 'T-103',
+        title: 'Verify isolated recursive detail panes',
+        category: 'QA',
+        priority: 'P1',
+        relatedTaskIds: <String>['T-104', 'T-101'],
       ),
-    ], options: const ListSignalOptions<WorkTask>(name: 'board_tasks'));
+      const WorkTask(
+        id: 'T-104',
+        title: 'Validate fenix lazy recreation on delete',
+        category: 'Core',
+        priority: 'P2',
+        relatedTaskIds: <String>['T-102'],
+      ),
+    ]);
 
-    activeTags = createSetSignal<String>(
-      <String>{},
-      options: const SetSignalOptions<String>(name: 'board_tags'),
-    );
+    selectedCategories = createSetSignal<String>(<String>{});
+    firstFrameReady = createSignal<bool>(false);
+    alertWatcherActive = createSignal<bool>(false);
+    alertTriggerCount = createSignal<int>(0);
+    mutationCount = createSignal<int>(0);
+    lastCreatedTicketInfo = createSignal<String?>(null);
 
     syncStatus = createFutureSignal<String>(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
       return 'Synced ${tasks.length} tasks';
-    }, options: const AsyncSignalOptions<String>(name: 'board_sync'));
+    });
 
     filteredTasks = createComputed<List<WorkTask>>(() {
-      final Set<String> selected = activeTags.value;
-      if (selected.isEmpty) {
-        return List<WorkTask>.of(tasks.value);
+      final Set<String> filters = selectedCategories.value;
+      if (filters.isEmpty) {
+        return List<WorkTask>.unmodifiable(tasks.value);
       }
-      return tasks.value
-          .where((WorkTask item) => selected.contains(item.tag))
+      return tasks
+          .where((WorkTask task) => filters.contains(task.category))
           .toList(growable: false);
-    }, options: const ComputedOptions<List<WorkTask>>(name: 'board_filtered'));
+    });
 
-    completedCount = createComputed<int>(
-      () => tasks.value.where((WorkTask item) => item.completed).length,
-      options: const ComputedOptions<int>(name: 'board_completed_count'),
-    );
-
-    progressNote = createSignal<String>(
-      '',
-      options: const SignalOptions<String>(name: 'board_progress_note'),
-    );
+    progressLabel = createComputed<String>(() {
+      final int done = tasks.where((WorkTask t) => t.completed).length;
+      return '$done / ${tasks.length} completed';
+    });
 
     createEffect(() {
-      progressNote.value =
-          'Completed ${completedCount.value} of ${tasks.value.length} tasks';
-    }, options: const EffectOptions(name: 'board_progress_effect'));
+      final int currentLength = tasks.length;
+      final int done = tasks.where((WorkTask t) => t.completed).length;
+      if (currentLength >= 0 && done >= 0) {
+        mutationCount.value = mutationCount.peek() + 1;
+      }
+    });
   }
 
-  /// 切换指定标签的筛选选中状态。
+  @override
+  void onReady() {
+    super.onReady();
+    firstFrameReady.value = true;
+  }
+
+  /// 切换指定分类筛选状态。
   ///
-  /// Toggles whether [tag] is included in [activeTags].
+  /// Toggles filtering for [category].
   ///
-  /// - [tag]：标签名称（`UI`、`API` 或 `Test`）。 / Tag name to toggle.
-  void toggleTagFilter(String tag) {
-    if (activeTags.contains(tag)) {
-      activeTags.remove(tag);
+  /// - [category]：目标分类标签。 / Category label to toggle.
+  void toggleCategory(String category) {
+    if (selectedCategories.contains(category)) {
+      selectedCategories.remove(category);
     } else {
-      activeTags.add(tag);
+      selectedCategories.add(category);
     }
   }
 
   /// 切换指定任务的完成状态。
   ///
-  /// Toggles the completion flag of the task matching [taskId].
+  /// Toggles completion state for the task matching [taskId].
   ///
   /// - [taskId]：目标任务编号。 / Identifier of the task to toggle.
-  void toggleTask(String taskId) {
+  void toggleTaskCompleted(String taskId) {
     final int index = tasks.indexWhere((WorkTask t) => t.id == taskId);
     if (index == -1) {
       return;
     }
-    final WorkTask current = tasks[index];
-    tasks[index] = current.copyWith(completed: !current.completed);
+    tasks[index] = tasks[index].copyWith(completed: !tasks[index].completed);
   }
 
-  /// 新增一条默认任务到看板。
+  /// 开启或手动提前暂停临时告警 `Effect` 监听（演示提前停止不残留闭包）。
   ///
-  /// Appends a new task to [tasks].
-  ///
-  /// - [tag]：新任务所属分类标签，默认为 `UI`。 / Category tag for the new task.
-  void addQuickTask({String tag = 'UI'}) {
-    final int num = _nextTaskNumber++;
-    tasks.add(WorkTask(id: 'T-$num', title: 'Sprint item #$num', tag: tag));
+  /// Starts or manually stops the temporary alert `Effect`, demonstrating
+  /// early manual cleanup without leaking closures.
+  void toggleAlertWatcher() {
+    if (_alertWatcherCleanup != null) {
+      _alertWatcherCleanup!.call();
+      _alertWatcherCleanup = null;
+      alertWatcherActive.value = false;
+      return;
+    }
+
+    alertWatcherActive.value = true;
+    _alertWatcherCleanup = createEffect(() {
+      // 监听任务数与未完成 P0 任务数。
+      final int total = tasks.length;
+      final int openP0 = tasks
+          .where((WorkTask t) => !t.completed && t.priority == 'P0')
+          .length;
+      if (total >= 0 && openP0 >= 0) {
+        alertTriggerCount.value = alertTriggerCount.peek() + 1;
+      }
+    });
   }
 
-  /// 触发异步同步信号重新拉取最新状态。
+  /// 通过 `Wire.find<QuickTicketDraft>()`（无参工厂）与
+  /// `Wire.findParam<TaskTemplate, String, String>`（双参强类型工厂）创建新工单。
   ///
-  /// Reloads [syncStatus] to simulate a fresh remote synchronization.
-  Future<void> refreshSync() => syncStatus.reload();
+  /// Creates a new task using the parameterless factory [QuickTicketDraft] and
+  /// the 2-parameter typed factory [TaskTemplate].
+  ///
+  /// - [category]：目标分类。 / Target category.
+  /// - [priority]：目标优先级。 / Target priority.
+  WorkTask createTaskFromTemplate({
+    String category = 'Core',
+    String priority = 'P1',
+  }) {
+    final QuickTicketDraft draft = Wire.find<QuickTicketDraft>();
+    final TaskTemplate template = Wire.findParam<TaskTemplate, String, String>(
+      category,
+      priority,
+    );
+
+    final WorkTask created = WorkTask(
+      id: draft.ticketId,
+      title: '${template.titlePrefix} ${template.checklistHint}',
+      category: template.category,
+      priority: template.priority,
+      relatedTaskIds: const <String>['T-101', 'T-102'],
+    );
+    tasks.add(created);
+    lastCreatedTicketInfo.value = '${created.id} (${template.titlePrefix})';
+
+    final AuditStreamClient? audit = Wire.tryFind<AuditStreamClient>();
+    audit?.track('ticket_created:${created.id}');
+    return created;
+  }
+
+  /// 根据 [taskId] 查找任务对象；未找到时返回 `null`。
+  ///
+  /// Finds a task by [taskId], or returns `null` if absent.
+  WorkTask? findTaskById(String taskId) {
+    for (final WorkTask task in tasks.value) {
+      if (task.id == taskId) {
+        return task;
+      }
+    }
+    return null;
+  }
 }

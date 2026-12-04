@@ -257,11 +257,12 @@ WireLogger.configure(
 
 ## Example App (WireDesk)
 
-See the complete **WireDesk** sample application in [`example/lib/main.dart`](example/lib/main.dart), demonstrating:
-- Global `AuthService` & live `WireLogger` stream (`WorkspaceLogService`)
-- Mode A (`WireView`): Task board using `ListSignal`, `SetSignal`, `FutureSignal`, `Computed`, and `Effect`
-- Mode B (`SignalsMixin` + `WireStateMixin`): Tracked score (`TrackedSignal`) & Undo/Redo draft (`ChangeStackSignal`)
-- Mode C (`WireScope`): Dynamic `tag` room switching (`MapSignal`, `QueueSignal`) & UI-safe `Wire.put(..., force: true)` replacement
+See the complete **WireDesk** adaptive multi-column collaborative workspace in [`example/lib/main.dart`](example/lib/main.dart) (powered by [`xue_hua_adaptive_sliding_layout`](https://pub.dev/packages/xue_hua_adaptive_sliding_layout) for 1/2-column declarative sliding navigation), demonstrating 100% of `signal_wire` v1.1.0 with zero routing lock-in:
+- **Modular Bootstrap & Async Orchestration**: `WireEnv`, `WireModule` (`CoreSyncModule`, `CoreAsyncModule`, `SessionModule`), `Wire.installAll` / `installAllAsync`, `dependsOn`, `WireAsyncInitMixin`, `allReady`, `isReady`, `putIfAbsent` with custom async `dispose`, and `factory` / `factoryParam` / `factoryParam1`
+- **Branch 1 (`/tasks` -> `:taskId`) — Mode A (`WireView` + `WireReadyMixin`)**: `ListSignal`, `SetSignal`, `FutureSignal`, `Computed`, manually stoppable `Effect`, and recursively pushed `isolated: true` task detail panes
+- **Branch 2 (`/drafts` -> `:draftId`) — `MultiWireScope` + Mode B (`WireStateMixin` + `SignalsMixin`)**: Flat `MultiWireScope` list + editor with `TrackedSignal`, `ChangeStackSignal` (Undo/Redo), `TimerSignal`, `StreamSignal`, `Connect`, dynamic `tag` switching, and `AdaptiveRoute.onExit` unsaved-draft guard
+- **Branch 3 (`/rooms` -> `:roomId`) — Mode C (`WireScope`)**: `MapSignal`, `QueueSignal`, `IterableSignal`, `LazySignal`, `ReadonlySignal`, `AsyncSignal`, `ComputedAsync`, `ComputedFrom`, `trackSignal`, direct `WireScope.of` inside `builder`, and zero-hack `Wire.put(..., force: true)` auto-refresh
+- **Branch 4 (`/ops` -> `sandbox`) — Ops, Scopes & Multi-Container**: Stacked scopes (`pushScopeAsync`, `popScopeAsync`, `dropScopeAsync`, `popScopesTillAsync`) with policy shadowing, `lazyPut` / `lazyPutAsync` `fenix` recreation, `WireCircularDependencyException` lab, `registeredEntries` / `debugDump()`, filterable `WireLogger` stream, and `WireContainerScope` dynamic container switching (`Wire.createContainer`)
 
 ## License
 

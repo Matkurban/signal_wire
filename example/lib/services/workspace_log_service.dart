@@ -1,115 +1,150 @@
 import 'package:flutter/scheduler.dart';
 import 'package:signal_wire/signal_wire.dart';
 
-/// 全局常驻日志收集服务，接入 [WireLogger.handler] 实时展示插件运行日志。
+/// 全局常驻日志收集服务，接收 [WireLogger] 结构化日志并支持按级别与分类实时筛选。
 ///
-/// Globally persistent log collector service wired into [WireLogger.handler]
-/// to display live `signal_wire` runtime logs inside the example app.
+/// Global permanent log aggregation service capturing [WireLogger] records
+/// with frame-safe buffering and reactive filtering by [WireLogLevel] and
+/// [WireLogCategory].
 class WorkspaceLogService extends WireService {
-  /// 内存中保留的最大日志条数。
+  /// 已收集的结构化日志列表（最新日志排在最前）。
   ///
-  /// Maximum number of recent log records retained in memory.
-  static const int maxRecords = 50;
-
-  /// 实时日志记录列表信号（最新日志排在最前）。
-  ///
-  /// Reactive list signal of recent log records (newest first).
+  /// Collected structured log records ordered newest-first.
   late final ListSignal<WireLogRecord> records;
 
-  /// 构建帧期间暂存的待刷入日志队列，避免在 `build` 阶段直接修改 UI 监听的信号。
+  /// 当前选中的最低展示日志级别过滤条件（`null` 表示显示全部级别）。
   ///
-  /// Buffer holding records emitted during an active Flutter build phase so
-  /// reactive UI updates are flushed safely after the frame completes.
+  /// Selected minimum [WireLogLevel] filter (`null` shows all levels).
+  late final Signal<WireLogLevel?> minLevelFilter;
+
+  /// 当前选中的日志分类过滤条件（`null` 表示显示全部分类）。
+  ///
+  /// Selected [WireLogCategory] filter (`null` shows all categories).
+  late final Signal<WireLogCategory?> categoryFilter;
+
+  /// 按当前级别与分类过滤后的日志只读列表。
+  ///
+  /// Filtered log records matching [minLevelFilter] and [categoryFilter].
+  late final Computed<List<WireLogRecord>> filteredRecords;
+
+  /// 帧构建期间暂存的日志缓冲队列，防止在 `build` / `dispose` 阶段同步触发重绘异常。
+  ///
+  /// Buffer holding records emitted during widget build/layout phases.
   final List<WireLogRecord> _pendingBuffer = <WireLogRecord>[];
 
-  /// 标记是否已排程帧末刷入回调。
+  /// 是否已预约下一帧刷写缓冲队列。
   ///
   /// Whether a post-frame flush callback has already been scheduled.
   bool _flushScheduled = false;
 
+  /// 最大保留日志条数。
+  ///
+  /// Maximum number of log entries retained in memory.
+  static const int maxRecords = 120;
+
   @override
   void onInit() {
     super.onInit();
-    records = createListSignal<WireLogRecord>(
-      <WireLogRecord>[],
-      options: const ListSignalOptions<WireLogRecord>(
-        name: 'workspace_log_records',
-      ),
-    );
+    records = createListSignal<WireLogRecord>(<WireLogRecord>[]);
+    minLevelFilter = createSignal<WireLogLevel?>(null);
+    categoryFilter = createSignal<WireLogCategory?>(null);
+    filteredRecords = createComputed<List<WireLogRecord>>(() {
+      final WireLogLevel? level = minLevelFilter.value;
+      final WireLogCategory? category = categoryFilter.value;
+      return records
+          .where((WireLogRecord record) {
+            if (level != null && record.level.index < level.index) {
+              return false;
+            }
+            if (category != null && record.category != category) {
+              return false;
+            }
+            return true;
+          })
+          .toList(growable: false);
+    });
   }
 
-  /// 追加一条新的结构化日志记录。
+  /// 向日志流追加一条结构化日志（帧安全）。
   ///
-  /// Prepends a new [WireLogRecord] to [records], deferring mutation until
-  /// post-frame if invoked during Flutter's build phase to avoid triggering
-  /// `markNeedsBuild` mid-build.
+  /// Appends a structured [WireLogRecord] to the live stream in a frame-safe
+  /// manner.
   ///
-  /// - [record]：由 [WireLogger] 派发的结构化日志对象。 / Record emitted by
-  ///   [WireLogger].
+  /// - [record]：待记录的结构化日志条目。 / Structured log record to append.
   void append(WireLogRecord record) {
     if (isClosed) {
       return;
     }
 
-    if (_isInBuildPhase()) {
+    SchedulerBinding? scheduler;
+    try {
+      scheduler = SchedulerBinding.instance;
+    } catch (_) {
+      scheduler = null;
+    }
+
+    final bool shouldDefer =
+        scheduler != null &&
+        scheduler.schedulerPhase != SchedulerPhase.idle &&
+        scheduler.schedulerPhase != SchedulerPhase.postFrameCallbacks;
+
+    if (shouldDefer) {
       _pendingBuffer.add(record);
       if (!_flushScheduled) {
         _flushScheduled = true;
-        SchedulerBinding.instance.addPostFrameCallback((_) {
-          _flushScheduled = false;
-          _flushPending();
-        });
+        scheduler.addPostFrameCallback((_) => _flushBuffer());
       }
       return;
     }
 
-    _insertRecord(record);
+    _insertBatch(<WireLogRecord>[record]);
   }
 
-  /// 清空当前已收集的日志记录。
+  /// 更新最低日志级别过滤条件。
   ///
-  /// Clears all collected log records.
+  /// Updates [minLevelFilter].
+  ///
+  /// - [level]：目标最低级别，`null` 表示不过滤。 / Target minimum level or `null`.
+  void setMinLevelFilter(WireLogLevel? level) {
+    minLevelFilter.value = level;
+  }
+
+  /// 更新日志分类过滤条件。
+  ///
+  /// Updates [categoryFilter].
+  ///
+  /// - [category]：目标日志分类，`null` 表示不过滤。 / Target category or `null`.
+  void setCategoryFilter(WireLogCategory? category) {
+    categoryFilter.value = category;
+  }
+
+  /// 清空当前所有日志记录与待刷写缓冲。
+  ///
+  /// Clears all retained records and any queued pending buffer.
   void clear() {
     _pendingBuffer.clear();
     records.clear();
   }
 
-  /// 批量将构建帧期间暂存的日志刷入响应式列表。
-  ///
-  /// Flushes buffered records into [records] once the frame build completes.
-  void _flushPending() {
+  void _flushBuffer() {
+    _flushScheduled = false;
     if (isClosed || _pendingBuffer.isEmpty) {
       _pendingBuffer.clear();
       return;
     }
     final List<WireLogRecord> batch = List<WireLogRecord>.of(_pendingBuffer);
     _pendingBuffer.clear();
-    for (final WireLogRecord item in batch) {
-      _insertRecord(item);
-    }
+    _insertBatch(batch);
   }
 
-  /// 将单条日志插入列表头部并维持最大条数限制。
-  ///
-  /// Inserts a single record at the front of [records] and enforces
-  /// [maxRecords].
-  void _insertRecord(WireLogRecord record) {
-    records.insert(0, record);
-    if (records.length > maxRecords) {
-      records.removeRange(maxRecords, records.length);
+  void _insertBatch(List<WireLogRecord> batch) {
+    final List<WireLogRecord> merged = <WireLogRecord>[
+      ...batch.reversed,
+      ...records.value,
+    ];
+    if (merged.length > maxRecords) {
+      merged.removeRange(maxRecords, merged.length);
     }
-  }
-
-  /// 判断当前是否处于 Flutter 渲染帧构建阶段。
-  ///
-  /// Returns `true` when Flutter is currently executing persistent frame
-  /// callbacks (build/layout/paint).
-  bool _isInBuildPhase() {
-    try {
-      return SchedulerBinding.instance.schedulerPhase ==
-          SchedulerPhase.persistentCallbacks;
-    } catch (_) {
-      return false;
-    }
+    records.value = merged;
   }
 }
