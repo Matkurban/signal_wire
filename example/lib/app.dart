@@ -39,6 +39,18 @@ class _SignalWireExampleAppState extends State<SignalWireExampleApp> {
   }
 
   @override
+  void didUpdateWidget(covariant SignalWireExampleApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.router, widget.router)) {
+      if (_ownsRouter) {
+        _router.dispose();
+      }
+      _ownsRouter = widget.router == null;
+      _router = widget.router ?? WireDeskRouter.create();
+    }
+  }
+
+  @override
   void dispose() {
     if (_ownsRouter) {
       _router.dispose();

@@ -53,7 +53,7 @@ class WorkspaceLogService extends WireService {
       final WireLogCategory? category = categoryFilter.value;
       return records
           .where((WireLogRecord record) {
-            if (level != null && record.level.index < level.index) {
+            if (level != null && record.level.priority < level.priority) {
               return false;
             }
             if (category != null && record.category != category) {

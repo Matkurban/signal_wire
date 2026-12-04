@@ -201,11 +201,15 @@ class _DraftEditorWorkspaceState extends State<DraftEditorWorkspace>
                             Text('Local Step: ${_ratingStep.value}'),
                       ),
                     ),
-                    FilterChip(
-                      key: const Key('chip_local_preview'),
-                      label: const Text('Local Preview Mode'),
-                      selected: _previewMode.value,
-                      onSelected: (bool v) => _previewMode.value = v,
+                    SignalBuilder(
+                      builder: (BuildContext context) {
+                        return FilterChip(
+                          key: const Key('chip_local_preview'),
+                          label: const Text('Local Preview Mode'),
+                          selected: _previewMode.value,
+                          onSelected: (bool v) => _previewMode.value = v,
+                        );
+                      },
                     ),
                   ],
                 ),

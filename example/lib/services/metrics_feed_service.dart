@@ -1,10 +1,12 @@
 import 'package:signal_wire/signal_wire.dart';
 
 /// 异步懒加载指标推送服务，通过 `Wire.lazyPutAsync(..., fenix: true, dependsOn: [ConfigService])`
-/// 注册，演示按需异步初始化、普通异步删除与 `fenix` 重建。
+/// 注册，演示按需异步初始化、`autoDisposeAsync` 异步清理、普通异步删除与 `fenix` 重建。
 ///
 /// Lazily initialized async metrics feed service registered via
-/// `Wire.lazyPutAsync(..., fenix: true, dependsOn: [ConfigService])`.
+/// `Wire.lazyPutAsync(..., fenix: true, dependsOn: [ConfigService])`,
+/// demonstrating on-demand async init, `autoDisposeAsync` cleanup via
+/// `Wire.deleteAsync`, and `fenix` recreation.
 class MetricsFeedService extends WireService {
   /// 创建异步指标服务实例。
   ///
@@ -17,6 +19,12 @@ class MetricsFeedService extends WireService {
   ///
   /// Generation counter illustrating `fenix` recreation.
   static int _generationCounter = 0;
+
+  /// 最近一次通过 `autoDisposeAsync` 异步关闭的实例代次编号（供运维与测试观测）。
+  ///
+  /// Generation index of the most recent instance asynchronously disposed via
+  /// `autoDisposeAsync` (observable in ops diagnostics and tests).
+  static int? lastAsyncDisposedGeneration;
 
   /// 指标接口地址。
   ///
@@ -33,11 +41,12 @@ class MetricsFeedService extends WireService {
   /// Reactive throughput metric (requests/sec).
   late final Signal<int> throughputRps;
 
-  /// 重置静态代次计数器（仅用于测试隔离）。
+  /// 重置静态代次计数器与异步清理观测值（仅用于测试隔离）。
   ///
-  /// Resets the static generation counter (for test isolation).
+  /// Resets the static generation counter and disposal tracker (for tests).
   static void resetCounter() {
     _generationCounter = 0;
+    lastAsyncDisposedGeneration = null;
   }
 
   @override
@@ -45,6 +54,10 @@ class MetricsFeedService extends WireService {
     super.onInit();
     generation = ++_generationCounter;
     throughputRps = createSignal<int>(120 + generation * 15);
+    autoDisposeAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      lastAsyncDisposedGeneration = generation;
+    });
   }
 
   /// 模拟刷新一次远端指标采样。

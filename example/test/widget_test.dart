@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:signal_wire/signal_wire.dart';
 import 'package:signal_wire_example/app.dart';
 import 'package:signal_wire_example/controllers/draft_editor_controller.dart';
+import 'package:signal_wire_example/controllers/draft_filter_controller.dart';
 import 'package:signal_wire_example/controllers/project_scope_controller.dart';
 import 'package:signal_wire_example/controllers/sandbox_counter_controller.dart';
 import 'package:signal_wire_example/modules/wire_desk_bootstrap.dart';
@@ -23,7 +24,6 @@ void main() {
     AnalyticsSummaryService.resetCounter();
     MetricsFeedService.resetCounter();
     SessionInboxService.lastFlushedCount = 0;
-    DraftEditorController.lastAsyncFlushedDraftId = null;
     await WireDeskBootstrap.initialize();
   });
 
@@ -194,12 +194,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('draft_editor_heading')), findsOneWidget);
 
-      // 再次点击返回并选择 Discard & Leave 成功退出。
+      // 再次点击返回并选择 Discard & Leave 成功退出，并验证 activeEditorDraftId 已清零。
       await tester.tap(find.byKey(const Key('btn_pane_back')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('btn_discard_draft')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('draft_editor_heading')), findsNothing);
+      expect(
+        Wire.find<DraftFilterController>().activeEditorDraftId.value,
+        isNull,
+      );
     },
   );
 
@@ -313,6 +317,7 @@ void main() {
       await tester.tap(find.byKey(const Key('btn_metrics_delete_async')));
       await tester.pumpAndSettle();
       expect(Wire.isPrepared<MetricsFeedService>(), isTrue);
+      expect(MetricsFeedService.lastAsyncDisposedGeneration, 1);
 
       // 3. 循环依赖安全捕获。
       await tester.ensureVisible(
@@ -322,7 +327,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('ops_cycle_caught_text')), findsOneWidget);
 
-      // 4. 容器快照与 debugDump()。
+      // 4. 容器快照刷新按钮与 debugDump()。
+      await tester.ensureVisible(find.byKey(const Key('btn_refresh_entries')));
+      await tester.tap(find.byKey(const Key('btn_refresh_entries')));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(
         find.byKey(const Key('btn_toggle_debug_dump')),
       );

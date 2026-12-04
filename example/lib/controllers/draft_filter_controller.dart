@@ -1,3 +1,4 @@
+import 'package:flutter/scheduler.dart';
 import 'package:signal_wire/signal_wire.dart';
 
 import '../models/draft_document_meta.dart';
@@ -74,6 +75,41 @@ class DraftFilterController extends WireController {
   /// Selects [category] as the active filter.
   void selectCategory(String category) {
     selectedCategory.value = category;
+  }
+
+  /// 帧安全地更新当前活跃编辑器的草稿编号（避免在 `onInit`/`onClose` 构建期触发重绘冲突）。
+  ///
+  /// Frame-safely updates [activeEditorDraftId] without triggering rebuild
+  /// assertions during widget lifecycle transitions (`onInit` / `onClose`).
+  ///
+  /// - [draftId]：当前活跃草稿编号，或 `null` 表示已退出编辑。 / Active draft ID
+  ///   or `null` when closed.
+  void setActiveEditorDraft(String? draftId) {
+    if (isClosed) {
+      return;
+    }
+
+    void apply() {
+      if (isClosed) {
+        return;
+      }
+      activeEditorDraftId.value = draftId;
+    }
+
+    SchedulerBinding? scheduler;
+    try {
+      scheduler = SchedulerBinding.instance;
+    } catch (_) {
+      scheduler = null;
+    }
+
+    if (scheduler != null &&
+        scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      scheduler.addPostFrameCallback((_) => apply());
+      return;
+    }
+
+    apply();
   }
 
   /// 根据 [draftId] 查找草稿元数据；不存在时回退首条默认文档。

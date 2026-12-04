@@ -111,7 +111,11 @@ class ProjectScopeController extends WireController {
       Queue<String>.from(<String>['Room "$roomId" initialized (#$instanceId)']),
     );
 
-    activeRoster = createIterableSignal<String>(memberPresence.keys.toList());
+    activeRoster = createIterableSignal<String>(
+      memberPresence.entries
+          .map((MapEntry<String, String> e) => '${e.key} (${e.value})')
+          .toList(growable: false),
+    );
     announcement = createLazySignal<String>();
     hasAnnouncement = createSignal<bool>(false);
     roomMeta = createReadonlySignal<String>(

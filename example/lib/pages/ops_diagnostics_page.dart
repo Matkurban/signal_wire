@@ -304,6 +304,9 @@ class _OpsDiagnosticsPageState extends State<OpsDiagnosticsPage> {
                             onPressed: () async {
                               final MetricsFeedService svc =
                                   await Wire.findAsync<MetricsFeedService>();
+                              if (!mounted) {
+                                return;
+                              }
                               svc.sampleNext();
                               _lazyActionNote =
                                   'findAsync() Metrics gen #${svc.generation}';
@@ -316,6 +319,9 @@ class _OpsDiagnosticsPageState extends State<OpsDiagnosticsPage> {
                             onPressed: () async {
                               final bool deleted =
                                   await Wire.deleteAsync<MetricsFeedService>();
+                              if (!mounted) {
+                                return;
+                              }
                               _lazyActionNote =
                                   'deleteAsync() Metrics -> $deleted (fenix retained)';
                               auth.notifyScopeChanged();
@@ -380,6 +386,12 @@ class _OpsDiagnosticsPageState extends State<OpsDiagnosticsPage> {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
+                          ),
+                          IconButton(
+                            key: const Key('btn_refresh_entries'),
+                            tooltip: 'Refresh entries',
+                            icon: const Icon(Icons.refresh, size: 18),
+                            onPressed: auth.notifyScopeChanged,
                           ),
                           TextButton(
                             key: const Key('btn_toggle_debug_dump'),

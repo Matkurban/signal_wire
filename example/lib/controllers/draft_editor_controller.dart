@@ -10,7 +10,7 @@ import 'draft_summary_controller.dart';
 /// Draft editor controller (Mode B: `WireStateMixin` + `SignalsMixin` with
 /// dynamic `tag` switching) demonstrating `createTrackedSignal`,
 /// `createChangeStackSignal`, `createTimerSignal`, `createStreamSignal`,
-/// `createConnect`, `autoDispose`, and `autoDisposeAsync`.
+/// `createConnect`, and synchronous `autoDispose`.
 class DraftEditorController extends WireController {
   /// 为指定草稿编号创建编辑器控制器。
   ///
@@ -39,11 +39,6 @@ class DraftEditorController extends WireController {
   ///
   /// Initial review score loaded at initialization.
   final int initialRating;
-
-  /// 最近一次异步刷盘记录的草稿编号（供诊断与测试校验 `autoDisposeAsync`）。
-  ///
-  /// Last draft ID flushed asynchronously during `autoDisposeAsync`.
-  static String? lastAsyncFlushedDraftId;
 
   /// 自动追踪初始值与上一次值的评审分信号。
   ///
@@ -108,15 +103,9 @@ class DraftEditorController extends WireController {
 
     hasUnsavedChanges = createSignal<bool>(false);
 
-    // 同步当前活跃草稿给 DraftFilterController，供 AdaptiveRoute.onExit 查询。
+    // 帧安全同步当前活跃草稿给 DraftFilterController，供 AdaptiveRoute.onExit 查询。
     final DraftFilterController? filter = Wire.tryFind<DraftFilterController>();
-    filter?.activeEditorDraftId.value = draftId;
-
-    // 注册异步清理回调，演示草稿卸载或 resetAsync 时的异步刷盘。
-    autoDisposeAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 2));
-      lastAsyncFlushedDraftId = draftId;
-    });
+    filter?.setActiveEditorDraft(draftId);
   }
 
   /// 更新当前草稿未保存状态，并同步通知 [DraftSummaryController]。
@@ -194,6 +183,11 @@ class DraftEditorController extends WireController {
     final DraftSummaryController? summary =
         Wire.tryFind<DraftSummaryController>();
     summary?.setDraftDirty(draftId, isDirty: false);
+
+    final DraftFilterController? filter = Wire.tryFind<DraftFilterController>();
+    if (filter != null && filter.activeEditorDraftId.peek() == draftId) {
+      filter.setActiveEditorDraft(null);
+    }
     super.onClose();
   }
 }
